@@ -1,0 +1,59 @@
+{
+  "name": "westworld-rules-engine",
+  "version": "0.3.0",
+  "description": "Authoritative genre-agnostic rules engine, game backend, AI storyteller, and playtest app for Westworld",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./backend": {
+      "types": "./dist/backend/index.d.ts",
+      "default": "./dist/backend/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo": "tsx src/demo.ts",
+    "demo:backend": "tsx src/demo-backend.ts",
+    "server": "tsx src/backend/server.ts",
+    "start": "tsx src/backend/server.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "dnd",
+    "5e",
+    "srd",
+    "rules-engine",
+    "combat",
+    "rpg",
+    "backend"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@fastify/static": "^10.1.10",
+    "better-sqlite3": "^13.1.1",
+    "dotenv": "^18.0.10",
+    "fastify": "^5.12.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.20.3",
+    "playwright": "^1.65.0",
+    "tsx": "^4.23.13",
+    "typescript": "^5.9.3",
+    "vitest": "^2.1.9"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.1.1": true
+  }
+}
