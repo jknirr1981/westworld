@@ -34,3 +34,13 @@ export { GeminiProvider } from './ai/gemini.js';
 export { resolveLlmProvider } from './ai/from-env.js';
 export { DEFAULT_GEMINI_MODEL, GEMINI_API_BASE } from './ai/provider.js';
 export type { LlmUsage, LlmCompletion } from './ai/provider.js';
+
+export {
+  optionsForTemplate,
+  createSheetCharacter,
+  levelUpCharacter,
+  rollFromSheet,
+  rollAbilityScores,
+  getCharacterSheet,
+} from './characters/character-service.js';
+export { loadCharacterSheet, syncActorFromSheet } from './characters/sheets.js';

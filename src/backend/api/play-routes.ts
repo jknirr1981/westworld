@@ -63,6 +63,42 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app,
     return reply.code(201).send(result);
   });
 
+  // --- SRD character creation & sheets ---
+  app.get('/play/games/:id/character-options', async (req) => {
+    const { id } = req.params as { id: string };
+    return play.characterOptions(id, tokenOf(req));
+  });
+
+  app.post('/play/games/:id/ability-rolls', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return reply.code(201).send(play.rollAbilityScores(id, tokenOf(req)));
+  });
+
+  app.post('/play/games/:id/characters', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return reply.code(201).send(play.createSheetCharacter(id, tokenOf(req), req.body));
+  });
+
+  app.get('/play/games/:id/characters/:actorId/sheet', async (req) => {
+    const { id, actorId } = req.params as { id: string; actorId: string };
+    return play.getCharacterSheet(id, tokenOf(req), actorId);
+  });
+
+  app.post('/play/games/:id/characters/:actorId/level-up', async (req) => {
+    const { id, actorId } = req.params as { id: string; actorId: string };
+    return play.levelUpCharacter(id, tokenOf(req), actorId, req.body);
+  });
+
+  app.post('/play/games/:id/characters/:actorId/roll', async (req) => {
+    const { id, actorId } = req.params as { id: string; actorId: string };
+    return play.sheetRoll(id, tokenOf(req), actorId, req.body);
+  });
+
+  app.post('/play/games/:id/backstory', async (req) => {
+    const { id } = req.params as { id: string };
+    return play.suggestBackstory(id, tokenOf(req), req.body);
+  });
+
   app.post('/play/games/:id/intent', async (req) => {
     const { id } = req.params as { id: string };
     const body = req.body as { text: string };

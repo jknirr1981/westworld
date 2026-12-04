@@ -26,6 +26,18 @@ import type {
   WorldRecord,
 } from '../types.js';
 import { GameError } from '../types.js';
+import { loadCharacterSheet, profileForTemplate } from '../characters/sheets.js';
+import {
+  doubleDice,
+  parseWith,
+  planRoll,
+  rollRequestSchema,
+  toAbility,
+  toSkill,
+  type CharacterSheet,
+  type RollPlan,
+  type RollRequest,
+} from '../../characters/index.js';
 
 export interface ApplyContext {
   db: Db;
@@ -334,6 +346,102 @@ function moveContainerContents(
     store.updateInventory(ctx.db, child.id, { ownerActorId: toActorId });
     moveContainerContents(ctx, child.id, toActorId);
   }
+}
+
+function requireSheetFor(ctx: ApplyContext, actor: ActorRecord) {
+  const loaded = loadCharacterSheet(ctx.db, actor.id, ctx.template);
+  if (!loaded) {
+    throw new GameError('ENTITY_NOT_FOUND', `${actor.name} has no character sheet`, { actorId: actor.id }, 404);
+  }
+  return loaded;
+}
+
+function addMod(notation: string, n: number): string {
+  if (!n) return notation;
+  return `${notation}${n > 0 ? '+' : ''}${n}`;
+}
+
+function sheetCheck(
+  ctx: ApplyContext,
+  actor: ActorRecord,
+  sheet: CharacterSheet,
+  action: Extract<ActionProposal, { type: 'check' }>,
+): AppliedAction | undefined {
+  const mode = action.mode ?? 'normal';
+  let req: RollRequest | undefined;
+  const skill = action.skillId ? toSkill(action.skillId) : action.statId ? toSkill(action.statId) : undefined;
+  const ability = action.statId ? toAbility(action.statId) : undefined;
+  if (action.skillId && !skill) {
+    throw new GameError('VALIDATION_FAILED', `Unknown skill '${action.skillId}'`);
+  }
+  if (skill && !action.save) req = { kind: 'skill', key: skill, mode, dc: action.dc };
+  else if (ability) req = { kind: action.save ? 'save' : 'ability', key: ability, mode, dc: action.dc };
+  else if (action.statId) {
+    // Template stat (e.g. 'agility'): map back to the SRD ability that drives it.
+    const projected = profileForTemplate(ctx.template).statProjection[action.statId];
+    if (projected) req = { kind: action.save ? 'save' : 'ability', key: projected, mode, dc: action.dc };
+  }
+  if (!req) return undefined;
+  const plan = planRoll(sheet, req);
+  const result = executeRollPlan(ctx, actor, plan, req);
+  return {
+    type: 'check',
+    summary: result.summary,
+    payload: { ...(result.payload as object), statId: action.statId, skillId: skill },
+  };
+}
+
+function executeRollPlan(ctx: ApplyContext, actor: ActorRecord, plan: RollPlan, req: RollRequest): AppliedAction {
+  const rng = sessionRng(ctx);
+  if (plan.d20) {
+    const roll = rollD20(plan.d20.modifier, plan.d20.mode, rng);
+    const mod = plan.d20.modifier;
+    const modBit = mod >= 0 ? `+${mod}` : `${mod}`;
+    const success = plan.dc !== undefined ? roll.total >= plan.dc : undefined;
+    const critical = plan.d20.critRange <= 20 && roll.natural >= plan.d20.critRange;
+    const modeBit = plan.d20.mode === 'normal' ? '' : ` (${plan.d20.mode}: ${roll.rolls.join(' / ')})`;
+    const dcBit = plan.dc !== undefined ? ` vs ${req.kind === 'attack' || req.kind === 'spell_attack' ? 'AC' : 'DC'} ${plan.dc}` : '';
+    const resultBit = critical ? ' — critical!' : roll.isCriticalMiss && (req.kind === 'attack' || req.kind === 'spell_attack') ? ' — natural 1' : success === undefined ? '' : success ? ' — success' : ' — failure';
+    return {
+      type: 'sheet_roll',
+      summary: `${plan.label}: ${roll.natural}${modBit}=${roll.total}${modeBit}${dcBit}${resultBit}`,
+      payload: {
+        actorId: actor.id,
+        kind: req.kind,
+        key: req.key,
+        label: plan.label,
+        notation: `1d20${modBit}`,
+        modifier: mod,
+        mode: plan.d20.mode,
+        rolls: roll.rolls,
+        natural: roll.natural,
+        total: roll.total,
+        roll,
+        dc: plan.dc,
+        success,
+        critical,
+      },
+    };
+  }
+  const dice = plan.dice!;
+  const result = rollNotation(dice.notation, rng);
+  const total = Math.max(0, result.total);
+  const faces = result.rolls.map((r) => r.value).join(', ');
+  return {
+    type: 'sheet_roll',
+    summary: `${plan.label}: ${dice.notation} → [${faces}] = ${total}${dice.heal ? ' HP' : dice.damageType ? ` ${dice.damageType}` : ''}`,
+    payload: {
+      actorId: actor.id,
+      kind: req.kind,
+      key: req.key,
+      label: plan.label,
+      notation: dice.notation,
+      total,
+      result: { ...result, total },
+      damageType: dice.damageType,
+      heal: dice.heal ?? false,
+    },
+  };
 }
 
 export function applyOne(ctx: ApplyContext, action: ActionProposal): AppliedAction {
@@ -727,6 +835,14 @@ export function applyOne(ctx: ApplyContext, action: ActionProposal): AppliedActi
     }
     case 'check': {
       const actor = requireActorInWorld(ctx, action.actorId);
+      const loaded = loadCharacterSheet(ctx.db, actor.id, ctx.template);
+      if (loaded) {
+        const viaSheet = sheetCheck(ctx, actor, loaded.sheet, action);
+        if (viaSheet) return viaSheet;
+      }
+      if (!action.statId) {
+        throw new GameError('VALIDATION_FAILED', 'check needs statId (or skillId for characters with a sheet)');
+      }
       const def = ctx.template.stats.find((s) => s.id === action.statId);
       if (!def) {
         throw new GameError(
@@ -736,12 +852,12 @@ export function applyOne(ctx: ApplyContext, action: ActionProposal): AppliedActi
       }
       const score = actor.stats[action.statId] ?? def.default;
       const proficientBonus =
-        action.proficient && ctx.template.engineBridge === 'srd'
+        action.proficient && (ctx.template.engineBridge === 'srd' || loaded)
           ? (actor.extras.proficiencyBonus ?? 2)
           : 0;
       const modifier = abilityModifier(score) + proficientBonus;
       const rng = sessionRng(ctx);
-      const roll = rollD20(modifier, 'normal', rng);
+      const roll = rollD20(modifier, action.mode ?? 'normal', rng);
       const success = action.dc !== undefined ? roll.total >= action.dc : undefined;
       const dcBit = action.dc !== undefined ? ` vs DC ${action.dc}` : '';
       const resultBit =
@@ -760,6 +876,57 @@ export function applyOne(ctx: ApplyContext, action: ActionProposal): AppliedActi
           success,
         },
       };
+    }
+    case 'sheet_roll': {
+      const actor = requireActorInWorld(ctx, action.actorId);
+      const loaded = requireSheetFor(ctx, actor);
+      const req = parseWith(rollRequestSchema, action, 'roll');
+      const plan = planRoll(loaded.sheet, req);
+      return executeRollPlan(ctx, actor, plan, req);
+    }
+    case 'attack': {
+      const actor = requireActorInWorld(ctx, action.actorId);
+      const target = requireActorInWorld(ctx, action.targetId);
+      const loaded = requireSheetFor(ctx, actor);
+      const atk =
+        loaded.sheet.attacks.find((a) => a.id === action.attackId || (action.attackId && a.name.toLowerCase() === action.attackId.toLowerCase())) ??
+        (action.attackId ? undefined : loaded.sheet.attacks[0]);
+      if (!atk) {
+        throw new GameError('ENTITY_NOT_FOUND', `${actor.name} has no attack '${action.attackId}'`, { attackId: action.attackId }, 404);
+      }
+      const targetSheet = loadCharacterSheet(ctx.db, target.id, ctx.template);
+      const targetAc = targetSheet?.sheet.armorClass ?? target.extras.armorClass ?? 10;
+      const rng = sessionRng(ctx);
+      const roll = rollD20(atk.toHit, action.mode ?? 'normal', rng);
+      const crit = roll.natural >= atk.critRange;
+      const hit = !roll.isCriticalMiss && (crit || roll.total >= targetAc);
+      const modBit = atk.toHit >= 0 ? `+${atk.toHit}` : `${atk.toHit}`;
+      let summary = `${actor.name} attacks ${target.name} with ${atk.name}: ${roll.natural}${modBit}=${roll.total} vs AC ${targetAc} — ${crit ? 'critical hit' : hit ? 'hit' : 'miss'}`;
+      const payload: Record<string, unknown> = {
+        actorId: actor.id,
+        targetId: target.id,
+        attackId: atk.id,
+        toHit: atk.toHit,
+        notation: `1d20${modBit}`,
+        roll,
+        targetAc,
+        hit,
+        critical: crit,
+      };
+      if (hit) {
+        const base = atk.damageDice === '1d1' ? `1d1${atk.damageBonus ? (atk.damageBonus > 0 ? '+' : '') + atk.damageBonus : ''}` : addMod(atk.damageDice, atk.damageBonus);
+        const notation = crit ? doubleDice(base) : base;
+        const dmg = rollNotation(notation, rng);
+        const amount = Math.max(0, dmg.total);
+        const damageType =
+          atk.damageType && ctx.template.damageTypes.some((d) => d.id === atk.damageType) ? atk.damageType : undefined;
+        const applied = applyOne(ctx, { type: 'damage', actorId: target.id, amount, damageType, source: atk.name });
+        const hpAfter = (applied.payload as { hpAfter?: number } | undefined)?.hpAfter;
+        summary += `; ${notation} = ${amount} damage${damageType ? ` (${damageType})` : ''}${hpAfter !== undefined ? ` → ${target.name} HP ${hpAfter}` : ''}`;
+        payload.damage = { notation, result: dmg, amount, damageType };
+        payload.damageApplied = applied.payload;
+      }
+      return { type: action.type, summary, payload };
     }
     case 'roll_dice': {
       const rng = sessionRng(ctx);

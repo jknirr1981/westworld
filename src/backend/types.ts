@@ -440,11 +440,35 @@ export type ActionProposal =
   | {
       type: 'check';
       actorId: string;
-      statId: string;
+      /** Template stat id; for actors with a character sheet also an SRD ability (str/strength) or skill id. */
+      statId?: string;
+      /** Skill id (e.g. 'stealth') — uses the character sheet modifier. */
+      skillId?: string;
+      /** Saving throw instead of an ability check (character sheets only). */
+      save?: boolean;
       dc?: number;
       proficient?: boolean;
+      mode?: 'normal' | 'advantage' | 'disadvantage';
     }
-  | { type: 'roll_dice'; notation: string; actorId?: string; reason?: string };
+  | { type: 'roll_dice'; notation: string; actorId?: string; reason?: string }
+  | {
+      /** Roll straight from a character sheet: checks, saves, skills, attacks, damage, spells. */
+      type: 'sheet_roll';
+      actorId: string;
+      kind: 'ability' | 'save' | 'skill' | 'initiative' | 'attack' | 'damage' | 'spell_attack' | 'spell_damage' | 'spell_heal';
+      key?: string;
+      mode?: 'normal' | 'advantage' | 'disadvantage';
+      crit?: boolean;
+      dc?: number;
+    }
+  | {
+      /** Weapon attack using the attacker's sheet: to-hit vs target AC, then damage on a hit. */
+      type: 'attack';
+      actorId: string;
+      targetId: string;
+      attackId?: string;
+      mode?: 'normal' | 'advantage' | 'disadvantage';
+    };
 
 export interface GeneratedCharacterDraft {
   name: string;
@@ -604,6 +628,15 @@ export interface SaveSnapshot {
   rolls: RollLogEntry[];
   intents: SavedIntent[];
   lastStoryBeatId: string | null;
+  /** Character sheets (added in migration 004; absent in older saves). */
+  characterSheets?: Array<{
+    actorId: string;
+    worldId: string;
+    playerId: string | null;
+    state: unknown;
+    createdAt: string;
+    updatedAt: string;
+  }>;
 }
 
 export interface SavePointDetail extends SavePointRecord {

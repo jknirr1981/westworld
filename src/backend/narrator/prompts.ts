@@ -43,10 +43,14 @@ Allowed action types (use only these, with real ids from the state):
 damage, heal, add_item, remove_item, transfer_item, equip_item,
 spend_resource, restore_resource, set_resource, apply_condition, remove_condition,
 use_item, spawn_npc, start_encounter, end_encounter, next_turn, set_stat, kill, stabilize,
-check, roll_dice.
+check, roll_dice, sheet_roll, attack.
 
 Rules:
-- For attacks, stealth, persuasion, and anything uncertain, include a "check" (actorId, statId, dc).
+- For stealth, persuasion, and anything uncertain, include a "check" (actorId, statId, dc).
+- Player characters with a "sheet" in STATE_JSON use their character sheet: prefer
+  { "type": "check", "actorId", "skillId": "stealth", "dc": 13 } or { "type": "check", "actorId", "statId": "dex", "save": true, "dc": 12 }.
+- For a PC weapon attack use { "type": "attack", "actorId", "targetId", "attackId" } with an attackId from that PC's sheet;
+  the engine rolls to-hit against the target's AC and applies damage on a hit. Do not also add a damage action for it.
 - Spend ammo/energy when someone fires a weapon if that resource exists.
 - Apply damage only after a check or a clearly successful attack; keep amounts modest (3–8).
 - Use use_item with a real inventory instanceId when someone uses a kit or potion.
@@ -93,5 +97,36 @@ export function buildSummaryCompressPrompt(existing: string, addition: string) {
     system:
       'You compress campaign memory for a role-play game. Return ONLY JSON: { "summary": string }. Keep it under 1,200 characters. Preserve names, injuries, outstanding threats, and important items. No dialogue.',
     user: `EXISTING:\n${existing}\n\nADD:\n${addition}\n`,
+  };
+}
+
+export interface BackstoryPromptInput {
+  template: GenreTemplate;
+  rating: ContentRating;
+  setting: string;
+  name: string;
+  archetype: string;
+  race: string;
+  background: string;
+  notes: string;
+}
+
+export function buildBackstoryPrompt(input: BackstoryPromptInput) {
+  const tone = TONE[input.template.id] ?? `Match the tone of a ${input.template.name} story.`;
+  return {
+    system: `You write a short character backstory for a multiplayer role-play game.
+Return ONLY JSON: { "backstory": string }. 3–5 sentences, written in the third person.
+Give one personal goal, one tie or rival, and one secret the narrator can use later. No game statistics or numbers.
+${tone}
+${RATING[input.rating]}`,
+    user: `CHARACTER_BACKSTORY: true
+TEMPLATE_ID: ${input.template.id}
+SETTING: ${input.setting || '(not yet described)'}
+NAME: ${input.name}
+ARCHETYPE: ${input.archetype}
+ORIGIN: ${input.race}
+BACKGROUND: ${input.background}
+PLAYER_NOTES: ${input.notes || '(none)'}
+`,
   };
 }

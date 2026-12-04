@@ -10,6 +10,8 @@ import { GameError } from '../types.js';
 import type { Db } from './client.js';
 import { newId, nowIso } from './client.js';
 import * as store from './store.js';
+import * as sheetStore from './character-store.js';
+import type { CharacterSheetState } from '../../characters/builder.js';
 import * as play from './play-store.js';
 
 export const AUTO_SAVE_LIMIT = 5;
@@ -97,6 +99,14 @@ export function captureSaveSnapshot(db: Db, gameId: string): SaveSnapshot {
     rolls: play.listRolls(db, game.id, 10_000),
     intents: play.listAllIntents(db, game.id),
     lastStoryBeatId: storyBeats.at(-1)?.id ?? null,
+    characterSheets: sheetStore.listSheetsForWorld(db, world.id).map((row) => ({
+      actorId: row.actorId,
+      worldId: row.worldId,
+      playerId: row.playerId,
+      state: row.state,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    })),
   };
 }
 
@@ -300,6 +310,14 @@ export function restoreSavePoint(
   db.prepare('DELETE FROM inventory WHERE world_id = ?').run(worldId);
 
   const worldActors = store.listActorsForWorld(db, worldId);
+  if (snapshot.characterSheets) {
+    sheetStore.deleteSheetsForWorld(db, worldId);
+  } else {
+    // Older save without sheets: keep sheets for surviving actors only.
+    for (const actor of worldActors) {
+      if (!keepActorIds.has(actor.id)) sheetStore.deleteSheet(db, actor.id);
+    }
+  }
   for (const actor of worldActors) {
     db.prepare('DELETE FROM actor_resources WHERE actor_id = ?').run(actor.id);
     db.prepare('DELETE FROM actor_conditions WHERE actor_id = ?').run(actor.id);
@@ -398,6 +416,18 @@ export function restoreSavePoint(
         item.notes,
       );
     }
+  }
+
+  for (const saved of snapshot.characterSheets ?? []) {
+    if (!store.getActor(db, saved.actorId)) continue;
+    sheetStore.insertSheet(db, {
+      actorId: saved.actorId,
+      worldId: saved.worldId,
+      playerId: saved.playerId,
+      state: saved.state as CharacterSheetState,
+      createdAt: saved.createdAt,
+      updatedAt: saved.updatedAt,
+    });
   }
 
   for (const member of snapshot.members) {

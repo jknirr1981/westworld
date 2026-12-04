@@ -30,6 +30,7 @@ flowchart LR
 - It does **not** copy proprietary Wizards of the Coast book text, adventures, or non-SRD monsters/spells.
 - Sci-fi, spy, and WWII templates are original mechanical sketches, not licensed properties.
 - You are responsible for complying with the SRD license when you publish or ship derivative works.
+- Character creation (classes, races, the Acolyte background, skills, armor, weapons, cantrips and level 1–2 spells) uses **only SRD 5.1** content under **CC-BY-4.0**. Class, race, and spell descriptions are short paraphrases written for this app, not book text. Subclasses are the single SRD subclass per class. See [SRD attribution](#srd-51-attribution-cc-by-40).
 
 ## Requirements
 
@@ -50,6 +51,7 @@ npm install
 | `npm run demo` | Seeded 2v2 SRD combat demo |
 | `npm run demo:backend` | Spy + sci-fi end-to-end flows with the mock LLM |
 | `npm start` / `npm run server` | HTTP API + playtest web app on port 3000 (override with `PORT`) |
+| `npx tsx scripts/characters-e2e.ts` | Drives the character creator + sheet in headless Chrome and saves screenshots to `/workspace/screenshots` (set `CHROME_PATH` if Chrome is elsewhere) |
 
 ## Quick start — rules engine
 
@@ -216,7 +218,7 @@ Leave that window open. cloudflared prints an `https://….trycloudflare.com` UR
 ### At the table
 
 - Host creates the world and shares the invite code (or the tunnel URL plus the code).
-- Everyone types a display name, makes a character (role + standard array or point-buy), then the host hits **Start the game**.
+- Everyone types a display name and taps **Create character (step by step)** (see [Characters](#characters-srd-51-character-sheets)), then the host hits **Start the game**. **Quick create** is still there for a fast, sheet-less character using the genre's simple stats.
 - Each player writes what their character does. When everyone has submitted, the storyteller resolves the turn automatically; the host can also hit **Resolve turn**.
 - Refreshing the page rejoins the same game (name token is stored in the browser). All screens stay in sync over Server-Sent Events.
 - Use **Save game** in the Saves panel to make a named save (leave the name blank and it is labeled `Autosave - <time>`). The engine also keeps a rolling auto-save after the opening and after each resolved turn (the last 5 auto-saves).
@@ -224,6 +226,105 @@ Leave that window open. cloudflared prints an `https://….trycloudflare.com` UR
 - **Leave table** returns you to the home screen without ending the game. Home and Join show a **Continue campaign** list of games this browser has joined, including each one's latest save.
 
 Token use and an estimated list-price cost are stored per game in the database (useful later for pricing tiers). On the Gemini free tier you are not billed for those tokens.
+
+## Characters (SRD 5.1 character sheets)
+
+Players pick a **class** and the engine applies the 5e SRD rules for it: hit points, proficiencies, saving throws, features by level, spell slots, attacks, and AC. Nobody has to do the math.
+
+### Step-by-step creator (phone friendly)
+
+1. **Origin** — race and subrace (Dwarf, Elf, Halfling, Human, Dragonborn, Gnome, Half-Elf, Half-Orc, Tiefling). Racial ability bonuses and traits are applied automatically. Non-fantasy genres offer Human and a flexible **Specialist** origin (+1 to two abilities, one bonus skill; not SRD, written for this app).
+2. **Class** — all 12 SRD classes, each with its SRD subclass, shown under the genre's archetype name (see below). Fighters pick a fighting style.
+3. **Abilities** — **roll 4d6 drop lowest** (rolled on the server with a logged seed; every roll and re-roll lands in the table's dice log), **standard array** (15, 14, 13, 12, 10, 8), or **27-point buy** (8–15).
+4. **Background** — Acolyte (SRD) or a custom background with two skills of your choice.
+5. **Skills** — the class's skill picks (plus Half-Elf / Specialist picks, and Rogue expertise).
+6. **Gear** — the class's SRD starting-equipment choices, renamed for the genre (a longsword becomes a *mono-sword* in sci-fi, a *sword cane* in spy, an *officer’s sabre* in WWII). Armor, a weapon, and a shield are equipped automatically.
+7. **Powers** — cantrips and level-1 spells for casters that start at level 1.
+8. **Details** — name, alignment, appearance, personality, and backstory, with an optional **✨ Suggest a backstory** button (uses the storyteller AI).
+9. **Review** — then the engine builds the character and opens the sheet.
+
+Illegal choices (wrong number of skills, skills not on the class list, spells off-list or above your level, an over-budget point buy, scores that don't match the server roll, ASIs above 20…) are rejected by Zod + rule checks with a readable error.
+
+### The sheet
+
+Full sheet with **tap-to-roll** on abilities, saving throws, all 18 skills, initiative, weapon attacks (to-hit and damage), spell attacks, spell damage and healing, plus an **Adv / Normal / Dis** toggle. Every roll uses the engine's seeded session RNG, is written to the event log and the dice log, and is broadcast to every screen over SSE. The owner (or the host) can roll; everyone can view party sheets.
+
+Derived stats: ability modifiers, proficiency bonus, HP (max hit die at level 1, then roll or take the average each level), AC (armor + Dex cap, shield, Unarmored Defense for Barbarian/Monk, Draconic Resilience, Defense style), initiative, speed (heavy-armor Strength penalty, Monk and Barbarian speed), saves, skills (expertise, Jack of All Trades, Remarkable Athlete), passive Perception, weapon attacks (finesse, Monk martial arts, Archery/Dueling, Champion crit range), spell save DC, spell attack bonus, spell slots (full, half, and pact casters), class resources (Rage, Ki, Sneak Attack dice, etc.), and features up to the current level.
+
+**Level up** (owner or host): HP by roll or average, Ability Score Improvements at the right levels (exactly +2, max 20), subclass unlocks, new cantrips/spells, expertise, fighting styles, Lore bard bonus skills.
+
+### How the engine uses sheets
+
+The AI narrator still only *proposes* actions; the engine resolves them with sheet values:
+
+- `{"type":"check","actorId","skillId":"stealth","dc":13}` — rolls the PC's real Stealth modifier. `statId` + `"save": true` rolls a saving throw. `mode` can be `advantage` / `disadvantage`.
+- `{"type":"attack","actorId","targetId","attackId"}` — rolls to hit against the target's AC (its sheet AC, or `extras.armorClass`, or 10), then rolls and applies damage on a hit (doubled dice on a crit).
+- `{"type":"sheet_roll","actorId","kind","key","mode"}` — any sheet roll (ability, save, skill, initiative, attack, damage, spell_attack, spell_damage, spell_heal).
+
+The narrator's state now includes each PC's level, archetype, AC, proficient skills, attacks (with `attackId`), and spell DC. Sheet stats are also projected onto the genre's own stats (e.g. spy *Agility* ← DEX), so older actions and templates keep working.
+
+### Genre archetypes (same mechanics, new names)
+
+| SRD class | Sci-fi | Spy | WWII |
+|---|---|---|---|
+| Fighter | Soldier | Operative | Infantry |
+| Rogue | Pilot | Infiltrator | Saboteur |
+| Wizard | Hacker | Tech | Codebreaker |
+| Cleric | Medic | Handler | Medic |
+| Bard | Envoy | Face | Radio Operator |
+| Barbarian | Shock Trooper | Enforcer | Assault Trooper |
+| Druid | Xenobiologist | Chemist | Partisan |
+| Monk | Zero-G Brawler | Martial Artist | Commando |
+| Paladin | Guardian | Bodyguard | Officer |
+| Ranger | Scout | Marksman | Sniper |
+| Sorcerer | Psion | Wildcard | Demolitions Expert |
+| Warlock | Augment | Double Agent | Intelligence Agent |
+
+Custom templates get the SRD names by default; they can be renamed in code with `genreProfileFor(template, { fighter: 'Gunslinger', … })`. Spells are presented under the genre's "powers" label (Tech & psionic powers, Gadgets & tricks, Field techniques).
+
+### Character API
+
+Play routes (send the player token in `x-player-token`):
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/api/play/games/:id/character-options` | Races, classes (with genre archetype names), backgrounds, skills, equipment choices, spells, SRD license |
+| POST | `/api/play/games/:id/ability-rolls` | Server rolls 4d6-drop-lowest ×6; logged + broadcast; returns `rollSet.id` to use at creation |
+| POST | `/api/play/games/:id/characters` | Create a sheet character (body = choices; see `characterChoicesSchema`) |
+| GET | `/api/play/games/:id/characters/:actorId/sheet` | Full computed sheet |
+| POST | `/api/play/games/:id/characters/:actorId/level-up` | `{ hpMethod, asi?, fightingStyle?, expertise?, bonusSkills?, cantrips?, spells? }` |
+| POST | `/api/play/games/:id/characters/:actorId/roll` | `{ kind, key?, mode?, crit?, dc? }` — logged to the dice log and broadcast over SSE (`roll` + `state` events) |
+| POST | `/api/play/games/:id/backstory` | `{ name, raceId, classId, backgroundId, notes }` → AI-suggested backstory |
+
+Generic routes (for tools and tests): `GET /api/characters/options?templateId=`, `POST /api/worlds/:worldId/ability-rolls`, `POST /api/worlds/:worldId/sheet-characters` (body = choices + `sessionId`), `GET /api/characters/:actorId/sheet`, `POST /api/sessions/:sessionId/characters/:actorId/level-up`, `POST /api/sessions/:sessionId/characters/:actorId/roll`, `GET /api/srd/attribution`.
+
+Example creation body:
+
+```json
+{
+  "name": "Brakka", "raceId": "dwarf", "subraceId": "hill_dwarf", "classId": "fighter",
+  "backgroundId": "acolyte", "abilityMethod": "standard_array",
+  "baseAbilities": { "str": 15, "dex": 13, "con": 14, "int": 8, "wis": 12, "cha": 10 },
+  "classSkills": ["athletics", "perception"], "fightingStyle": "defense",
+  "equipment": { "armor": "chain", "weapons": "sword_board" }
+}
+```
+
+### Storage
+
+Migration `004_character_sheets` adds `character_sheets` (one row per PC, keyed to `actors.id`, with class/race/level columns plus the full choice state as JSON) and `ability_roll_sets` (server-side rolls, each usable once). Gear lives in the normal inventory tables and HP in the normal resources table, so AC and attacks always reflect what is actually equipped. Save points capture and restore sheets. Plain SQL types only, so it ports to Postgres the same way as the rest of the schema.
+
+### Current limits
+
+- Spell slot spending, short/long rests, and per-day resource tracking are not tracked by the engine yet (slots and uses are shown; the narrator keeps track in the story).
+- Spells cover cantrips and levels 1–2 (higher-level casters can still pick only those). Wizards' spellbook vs prepared list is simplified to a single "prepared" list; Bard Magical Secrets and spell swapping on level-up are not modeled.
+- Multiclassing, feats, and non-SRD subclasses/races/backgrounds are not included.
+
+### SRD 5.1 attribution (CC-BY-4.0)
+
+This work includes material taken from the System Reference Document 5.1 ("SRD 5.1") by Wizards of the Coast LLC and available at https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is licensed under the Creative Commons Attribution 4.0 International License available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+Westworld is not affiliated with or endorsed by Wizards of the Coast. The same notice is returned by `GET /api/srd/attribution`, included in the character-options payload and on every sheet, and shown in the web app.
 
 ## Genre templates
 
@@ -321,6 +422,7 @@ src/
   creatures/       Creature model, HP, conditions, sample SRD stat blocks
   combat/          Encounter, initiative, attacks, death saves
   checks/          Ability checks & saving throws
+  characters/      SRD 5.1 data (classes, races, spells, gear), builder, derived stats, genre archetypes
   state/           Session state JSON serialize/deserialize
   index.ts         Public rules-engine API
   demo.ts          CLI 2v2 SRD demo
@@ -334,6 +436,7 @@ src/
     ai/            Mock + Gemini + OpenAI-compatible providers, world-gen prompts
     narrator/      Storyteller prompts, JSON contract, retry loop
     play/          Invite codes, character creation, turn submissions, SSE hub, save points
+    characters/    Sheet persistence/sync + character service (create, level up, sheet rolls)
     api/           Fastify HTTP app + play routes
     service.ts     GameService library facade
     server.ts      Process entry
@@ -360,8 +463,8 @@ Do not commit `node_modules/`, `dist/`, `data/`, or `*.db` files (they are gitig
 
 ## Out of scope
 
-Discord integration, real user accounts, billing, a full spell list or bestiary.
+Discord integration, real user accounts, billing, spells above level 2, multiclassing, feats, or a full bestiary.
 
 ## License
 
-MIT (engine and backend code). D&D SRD content remains under its own license terms.
+MIT (engine and backend code). SRD 5.1 content is used under CC-BY-4.0 — see [SRD 5.1 attribution](#srd-51-attribution-cc-by-40).

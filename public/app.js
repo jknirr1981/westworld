@@ -53,7 +53,14 @@ const state = {
   campaigns: [],
   saveName: '',
   confirm: null,
+  creator: null,
+  sheet: null,
+  sheetOptions: null,
+  quickCreate: false,
 };
+
+const tableView = () => (state.play?.game?.status === 'lobby' ? 'lobby' : 'game');
+const inOverlayView = () => state.view === 'creator' || state.view === 'sheet';
 
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
@@ -161,15 +168,24 @@ function connectStream() {
   const url = `/api/play/games/${store.gameId}/stream?token=${encodeURIComponent(store.token)}`;
   const es = new EventSource(url);
   state.sse = es;
-  es.addEventListener('state', (ev) => {
+  es.addEventListener('state', async (ev) => {
     try {
       state.play = JSON.parse(ev.data);
-      state.view = state.play.game.status === 'lobby' ? 'lobby' : 'game';
-      state.error = '';
+      if (!inOverlayView()) {
+        state.view = tableView();
+        state.error = '';
+      } else if (state.view === 'creator' || state.creator) {
+        return; // don't re-render mid-form; the next local action re-renders
+      } else {
+        await refreshOpenSheet();
+      }
       store.rememberCurrent(state.play);
       render();
       scrollStory();
     } catch { /* ignore malformed */ }
+  });
+  es.addEventListener('roll', (ev) => {
+    try { onRemoteRoll(JSON.parse(ev.data)); } catch { /* ignore */ }
   });
   es.onerror = () => {
     es.close();
@@ -178,9 +194,9 @@ function connectStream() {
       if (!store.gameId || !store.token) return;
       try {
         state.play = await api(`/api/play/games/${store.gameId}`);
-        state.view = state.play.game.status === 'lobby' ? 'lobby' : 'game';
+        if (!inOverlayView()) state.view = tableView();
         store.rememberCurrent(state.play);
-        render();
+        if (state.view !== 'creator') render();
       } catch { /* stay */ }
       connectStream();
     }, 1200);
@@ -197,6 +213,8 @@ function titleForView() {
   if (state.view === 'game') return state.play?.game?.worldName || 'At the table';
   if (state.view === 'create') return 'Host a game';
   if (state.view === 'join') return 'Join a table';
+  if (state.view === 'creator') return 'Create your character';
+  if (state.view === 'sheet') return state.sheet?.data?.identity?.name || 'Character sheet';
   return 'Gather your table';
 }
 
@@ -233,9 +251,13 @@ function render() {
   else if (state.view === 'join') v.innerHTML = viewJoin();
   else if (state.view === 'lobby') v.innerHTML = viewLobby();
   else if (state.view === 'game') v.innerHTML = viewGame();
+  else if (state.view === 'creator' && state.play) v.innerHTML = viewCreator();
+  else if (state.view === 'sheet' && state.play) v.innerHTML = viewSheet();
   else v.innerHTML = viewHome();
   if (state.confirm) v.insertAdjacentHTML('beforeend', viewConfirm());
   bind();
+  bindCreator();
+  bindSheet();
 }
 
 function viewContinue() {
@@ -375,8 +397,16 @@ function viewLobby() {
     <input type="number" data-stat="${s.id}" value="${state.char.stats[s.id] ?? s.default}" min="${s.min}" max="${s.max}" />
   </label>`).join('');
   const charForm = you.character
-    ? `<div class="card yours"><h3>${escapeHtml(you.character.name)}</h3><p class="muted">${escapeHtml(you.character.concept)}</p>${resourceLine(you.character)}</div>`
+    ? `<div class="card yours"><h3>${escapeHtml(you.character.name)}</h3><p class="muted">${escapeHtml(you.sheet ? sheetTagline(you.sheet) : you.character.concept)}</p>${resourceLine(you.character)}
+        ${you.sheet ? `<div class="row"><button type="button" data-sheet="${you.actorId}">Open character sheet</button></div>` : ''}</div>`
+    : !state.quickCreate
+    ? `<div class="grid">
+        <p class="muted">Build a full character: pick an origin and a class, roll or assign ability scores, choose skills and gear. The engine applies the SRD 5e rules for your class automatically.</p>
+        <div class="row"><button type="button" id="open-creator">Create character (step by step)</button>
+        <button type="button" class="ghost" id="quick-create">Quick create</button></div>
+      </div>`
     : `<form id="char-form" class="grid">
+        <p class="muted">Quick create uses the genre's simple stat block (no class sheet). <a href="#" id="full-create">Use the full creator instead</a>.</p>
         <label>Character name<input name="name" required value="${escapeHtml(state.char.name)}" placeholder="Your operative" /></label>
         <label>Role
           <select name="roleId">${roles.map((r) => `<option value="${r.id}" ${r.id === state.char.roleId ? 'selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}</select>
@@ -419,8 +449,8 @@ function viewGame() {
     <div>${escapeHtml(b.text)}</div>
   </article>`).join('') || '<p class="muted">The story will appear here.</p>';
   const party = (play.party || []).map((a) => `<div class="card ${a.id === play.you.actorId ? 'yours' : ''}">
-    <strong>${escapeHtml(a.name)}</strong>
-    <div class="muted">${escapeHtml(a.concept || a.kind)}</div>
+    <div class="row" style="justify-content:space-between"><strong>${escapeHtml(a.name)}</strong>${play.sheets?.[a.id] ? `<button type="button" class="ghost small-btn" data-sheet="${a.id}">Sheet</button>` : ''}</div>
+    <div class="muted">${play.sheets?.[a.id] ? escapeHtml(`Level ${play.sheets[a.id].level} ${play.sheets[a.id].race} ${play.sheets[a.id].archetype} · AC ${play.sheets[a.id].armorClass}`) : escapeHtml(a.concept || a.kind)}</div>
     ${resourceLine(a)}
     <div class="muted">${(a.conditions || []).map((c) => c.conditionId).join(', ')}</div>
   </div>`).join('');
@@ -454,16 +484,35 @@ function viewGame() {
       <section class="panel"><h2>Opponents</h2><div class="grid">${foes}</div></section>
       <section class="panel">
         <h2>Your sheet</h2>
-        ${you ? `<div class="card yours"><strong>${escapeHtml(you.name)}</strong>
+        ${you && play.you.sheet ? miniSheet(play.you.sheet, you) : ''}
+        ${you && !play.you.sheet ? `<div class="card yours"><strong>${escapeHtml(you.name)}</strong>
           <p class="muted">${escapeHtml(Object.entries(you.stats).map(([k,v]) => k + ' ' + v).join(' · '))}</p>
           ${resourceLine(you)}
           <h3 style="margin:10px 0 6px">Inventory</h3>
           <div>${inv}</div>
-        </div>` : '<p class="muted">No character.</p>'}
+        </div>` : ''}
+        ${!you ? `<p class="muted">No character yet.</p><div class="row"><button type="button" id="open-creator">Create character</button></div>` : ''}
       </section>
       ${viewSavesPanel(play)}
       <section class="panel"><h2>Dice</h2>${rolls}</section>
     </div>
+  </div>`;
+}
+
+function sheetTagline(sh) {
+  const id = sh.identity;
+  return `Level ${id.level} ${id.subrace || id.race} ${id.archetype}${id.archetype !== id.className ? ' (' + id.className + ')' : ''} · AC ${sh.armorClass} · HP ${sh.maxHp}`;
+}
+
+function miniSheet(sh, actor) {
+  const top = sh.skills.filter((k) => k.proficient).slice(0, 6).map((k) => `${k.label} ${k.modifier >= 0 ? '+' : ''}${k.modifier}`).join(' · ');
+  const atk = sh.attacks[0];
+  return `<div class="card yours"><div class="row" style="justify-content:space-between"><strong>${escapeHtml(actor.name)}</strong><button type="button" class="small-btn" data-sheet="${escapeHtml(actor.id)}">Full sheet</button></div>
+    <p class="muted">${escapeHtml(sheetTagline(sh))}</p>
+    ${resourceLine(actor)}
+    <div class="mini-abil">${['str','dex','con','int','wis','cha'].map((a) => `<div><span>${escapeHtml(sh.abilities[a].label.slice(0, 3).toUpperCase())}</span><strong>${sh.abilities[a].modifier >= 0 ? '+' : ''}${sh.abilities[a].modifier}</strong></div>`).join('')}</div>
+    <p class="muted small">${escapeHtml(top)}</p>
+    ${atk ? `<p class="small">${escapeHtml(atk.name)}: ${atk.toHit >= 0 ? '+' : ''}${atk.toHit} to hit, ${escapeHtml(atk.damage)} ${escapeHtml(atk.damageType || '')}</p>` : ''}
   </div>`;
 }
 
@@ -487,6 +536,10 @@ function bind() {
     render();
   }));
   $('#leave-btn')?.addEventListener('click', leaveTable);
+  document.querySelectorAll('#open-creator').forEach((b) => b.addEventListener('click', openCreator));
+  $('#quick-create')?.addEventListener('click', () => { state.quickCreate = true; render(); });
+  $('#full-create')?.addEventListener('click', (e) => { e.preventDefault(); state.quickCreate = false; render(); });
+  document.querySelectorAll('[data-sheet]').forEach((b) => b.addEventListener('click', () => openSheet(b.getAttribute('data-sheet'))));
   document.querySelectorAll('[data-continue]').forEach((btn) => btn.addEventListener('click', async () => {
     const gameId = btn.getAttribute('data-continue');
     const remembered = store.listCampaigns().find((c) => c.gameId === gameId);

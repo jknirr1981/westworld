@@ -267,4 +267,45 @@ CREATE INDEX IF NOT EXISTS idx_save_points_session ON save_points(session_id, cr
 CREATE INDEX IF NOT EXISTS idx_save_points_game ON save_points(game_id, created_at);
 `,
   },
+  {
+    id: '004_character_sheets',
+    sql: `
+CREATE TABLE IF NOT EXISTS character_sheets (
+  actor_id TEXT PRIMARY KEY,
+  world_id TEXT NOT NULL,
+  player_id TEXT,
+  ruleset TEXT NOT NULL DEFAULT 'srd-5.1',
+  genre_id TEXT NOT NULL,
+  class_id TEXT NOT NULL,
+  race_id TEXT NOT NULL,
+  subrace_id TEXT,
+  background_id TEXT NOT NULL,
+  archetype_name TEXT NOT NULL,
+  level INTEGER NOT NULL DEFAULT 1,
+  state_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (actor_id) REFERENCES actors(id),
+  FOREIGN KEY (world_id) REFERENCES worlds(id),
+  FOREIGN KEY (player_id) REFERENCES players(id)
+);
+
+CREATE TABLE IF NOT EXISTS ability_roll_sets (
+  id TEXT PRIMARY KEY,
+  world_id TEXT NOT NULL,
+  game_id TEXT,
+  member_id TEXT,
+  seed INTEGER NOT NULL,
+  rolls_json TEXT NOT NULL,
+  values_json TEXT NOT NULL,
+  used_by_actor_id TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (world_id) REFERENCES worlds(id),
+  FOREIGN KEY (game_id) REFERENCES games(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_character_sheets_world ON character_sheets(world_id);
+CREATE INDEX IF NOT EXISTS idx_ability_rolls_game ON ability_roll_sets(game_id, member_id);
+`,
+  },
 ];

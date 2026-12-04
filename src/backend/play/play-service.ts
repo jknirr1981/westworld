@@ -18,11 +18,24 @@ import { parseNarratorOutput } from '../narrator/schema.js';
 import { usageFromText } from '../ai/provider.js';
 import { validateCharacterCreation, type CharacterCreateInput } from './character-creation.js';
 import { RealtimeHub } from './realtime.js';
+import { loadCharacterSheet } from '../characters/sheets.js';
+import { buildBackstoryPrompt } from '../narrator/prompts.js';
+import { parseWith } from '../../characters/schema.js';
+import { z } from 'zod';
 
 export const MAX_PLAYERS = 6;
 export const MAX_NARRATOR_RETRIES = 2; // 3 total attempts
 export const AUTO_SAVE_LIMIT = saves.AUTO_SAVE_LIMIT;
 const SUMMARY_SOFT_LIMIT = 1600;
+const ROLL_ACTION_TYPES = new Set(['check', 'roll_dice', 'sheet_roll', 'attack']);
+
+const backstoryRequestSchema = z.object({
+  name: z.string().max(60).optional(),
+  raceId: z.string().optional(),
+  classId: z.string().optional(),
+  backgroundId: z.string().optional(),
+  notes: z.string().max(500).optional(),
+});
 
 export interface CreateGameInput {
   templateId: string;
@@ -336,7 +349,29 @@ export class PlayService {
         isHost: you.isHost,
         actorId: you.actorId,
         character: you.actorId ? this.games.getActor(you.actorId) : null,
+        sheet: you.actorId ? (loadCharacterSheet(this.db(), you.actorId, snapshot.world.templateSnapshot)?.sheet ?? null) : null,
       },
+      sheets: Object.fromEntries(
+        snapshot.actors
+          .filter((a) => a.kind === 'pc')
+          .map((a) => {
+            const loaded = loadCharacterSheet(this.db(), a.id, snapshot.world.templateSnapshot);
+            return [
+              a.id,
+              loaded
+                ? {
+                    level: loaded.sheet.identity.level,
+                    archetype: loaded.sheet.identity.archetype,
+                    className: loaded.sheet.identity.className,
+                    race: loaded.sheet.identity.subrace ?? loaded.sheet.identity.race,
+                    armorClass: loaded.sheet.armorClass,
+                    maxHp: loaded.sheet.maxHp,
+                    passivePerception: loaded.sheet.passivePerception,
+                  }
+                : null,
+            ];
+          }),
+      ),
       members: members.map((m) => ({
         id: m.id,
         displayName: m.displayName,
@@ -361,6 +396,128 @@ export class PlayService {
     };
   }
 
+
+  // --- SRD character sheets ---
+
+  private requireSheetAccess(gameId: string, token: string, actorId: string, write: boolean) {
+    const { game, member } = this.requireMemberForGame(gameId, token);
+    const actor = store.getActor(this.db(), actorId);
+    if (!actor || actor.worldId !== game.worldId) {
+      throw new GameError('ENTITY_NOT_FOUND', 'That character is not in this game', { actorId }, 404);
+    }
+    if (write && member.actorId !== actorId && !member.isHost) {
+      throw new GameError('UNAUTHORIZED', 'Only the player who owns this character (or the host) can do that', undefined, 403);
+    }
+    return { game, member, actor };
+  }
+
+  characterOptions(gameId: string, token: string) {
+    const { game } = this.requireMemberForGame(gameId, token);
+    return this.games.characterOptionsForWorld(game.worldId);
+  }
+
+  rollAbilityScores(gameId: string, token: string) {
+    const { game, member } = this.requireMemberForGame(gameId, token);
+    if (member.actorId) throw new GameError('INVALID_ACTION', 'You already have a character in this game');
+    const set = this.games.rollAbilityScores({ worldId: game.worldId, gameId: game.id, memberId: member.id });
+    const detail = set.sets.map((x) => `[${x.dice.join(',')}]→${x.total}`).join(' ');
+    const summary = `${member.displayName} rolled ability scores (4d6 drop lowest): ${set.values.join(', ')}`;
+    play.insertRoll(this.db(), {
+      gameId: game.id,
+      sessionId: game.sessionId,
+      actorId: undefined,
+      notation: '6×4d6kh3',
+      result: { seed: set.seed, sets: set.sets, values: set.values, rollSetId: set.id },
+      summary: `${summary} ${detail}`,
+    });
+    play.insertStoryBeat(this.db(), { gameId: game.id, sessionId: game.sessionId, kind: 'roll', speaker: member.displayName, text: summary });
+    this.hub.broadcast(game.id, 'roll', { summary, rollSet: set });
+    this.hub.broadcast(game.id, 'state', this.getPlayState(game.id, token));
+    return { rollSet: set };
+  }
+
+  createSheetCharacter(gameId: string, token: string, choices: unknown) {
+    const { game, member } = this.requireMemberForGame(gameId, token);
+    if (member.actorId) throw new GameError('INVALID_ACTION', 'You already have a character in this game');
+    const created = this.games.createSheetCharacter({
+      worldId: game.worldId,
+      sessionId: game.sessionId,
+      playerId: member.playerId,
+      choices,
+      gameId: game.id,
+      memberId: member.id,
+    });
+    play.setMemberActor(this.db(), member.id, created.character.id);
+    const id = created.sheet.identity;
+    play.insertStoryBeat(this.db(), {
+      gameId: game.id,
+      sessionId: game.sessionId,
+      kind: 'system',
+      speaker: member.displayName,
+      text: `${member.displayName} created ${id.name}, a level ${id.level} ${id.subrace ?? id.race} ${id.archetype}${id.archetype !== id.className ? ` (${id.className})` : ''}. HP ${created.sheet.maxHp}, AC ${created.sheet.armorClass}.`,
+    });
+    const state = this.getPlayState(game.id, token);
+    this.hub.broadcast(game.id, 'state', state);
+    return { ...created, state };
+  }
+
+  getCharacterSheet(gameId: string, token: string, actorId: string) {
+    this.requireSheetAccess(gameId, token, actorId, false);
+    return this.games.getCharacterSheet(actorId);
+  }
+
+  levelUpCharacter(gameId: string, token: string, actorId: string, input: unknown) {
+    const { game, member } = this.requireSheetAccess(gameId, token, actorId, true);
+    const result = this.games.levelUpCharacter(game.sessionId, actorId, input, member.displayName);
+    if (result.hp.method === 'roll') {
+      play.insertRoll(this.db(), {
+        gameId: game.id,
+        sessionId: game.sessionId,
+        actorId,
+        notation: `1d${result.hp.die}`,
+        result: result.hp,
+        summary: result.summary,
+      });
+    }
+    play.insertStoryBeat(this.db(), { gameId: game.id, sessionId: game.sessionId, kind: 'system', speaker: member.displayName, text: result.summary });
+    const state = this.getPlayState(game.id, token);
+    this.hub.broadcast(game.id, 'state', state);
+    return { ...result, state };
+  }
+
+  sheetRoll(gameId: string, token: string, actorId: string, request: unknown) {
+    const { game, member } = this.requireSheetAccess(gameId, token, actorId, true);
+    const result = this.games.rollFromSheet(game.sessionId, actorId, request, member.displayName);
+    this.recordRolls(game, [result.applied]);
+    this.hub.broadcast(game.id, 'roll', { summary: result.applied.summary, payload: result.applied.payload, by: member.displayName });
+    const state = this.getPlayState(game.id, token);
+    this.hub.broadcast(game.id, 'state', state);
+    return { roll: result.applied, version: result.version, state };
+  }
+
+  async suggestBackstory(gameId: string, token: string, raw: unknown) {
+    const { game } = this.requireMemberForGame(gameId, token);
+    const input = parseWith(backstoryRequestSchema, raw, 'backstory request');
+    const world = store.requireWorld(this.db(), game.worldId);
+    const options = this.games.characterOptionsForWorld(game.worldId);
+    const cls = options.classes.find((c) => c.id === input.classId);
+    const race = options.races.find((r) => r.id === input.raceId);
+    const bg = options.backgrounds.find((b) => b.id === input.backgroundId);
+    const prompt = buildBackstoryPrompt({
+      template: world.templateSnapshot,
+      rating: game.contentRating,
+      setting: world.settingSummary,
+      name: input.name?.trim() || 'the character',
+      archetype: cls ? `${cls.archetype}${cls.archetype !== cls.name ? ` (${cls.name})` : ''}` : 'adventurer',
+      race: race?.name ?? 'human',
+      background: bg?.name ?? 'unknown',
+      notes: input.notes ?? '',
+    });
+    const completion = await this.completeOrThrow(prompt, 'backstory', game);
+    const parsed = (completion.parsed ?? {}) as { backstory?: string };
+    const backstory = (parsed.backstory ?? completion.text ?? '').toString().trim().slice(0, 1500);
+    return { backstory };
+  }
 
   listSaves(gameId: string, token: string): SavePointRecord[] {
     const { game } = this.requireMemberForGame(gameId, token);
@@ -443,8 +600,24 @@ export class PlayService {
     const members = play.listMembers(this.db(), game.id);
     const intents = opening ? [] : play.listIntents(this.db(), game.id, game.turnRound);
     const memberById = new Map(members.map((m) => [m.id, m]));
+    const sheetSummary = (actorId: string) => {
+      const loaded = loadCharacterSheet(this.db(), actorId, snapshot.world.templateSnapshot);
+      if (!loaded) return undefined;
+      const sh = loaded.sheet;
+      return {
+        level: sh.identity.level,
+        archetype: sh.identity.archetype,
+        ac: sh.armorClass,
+        passivePerception: sh.passivePerception,
+        proficientSkills: Object.fromEntries(sh.skills.filter((k) => k.proficient).map((k) => [k.id, k.modifier])),
+        attacks: sh.attacks.slice(0, 4).map((x) => ({ attackId: x.id, name: x.name, toHit: x.toHit, damage: x.damage })),
+        spellSaveDc: sh.spellcasting?.saveDc,
+      };
+    };
     const toActor = (a: (typeof snapshot.actors)[number]) => ({
       id: a.id,
+      sheet: a.kind === 'pc' ? sheetSummary(a.id) : undefined,
+      ac: a.extras.armorClass,
       name: a.name,
       kind: a.kind,
       hp: a.resources.hp?.current,
@@ -628,7 +801,7 @@ export class PlayService {
   // The above is a problem — runNarrator should be async. I'll convert callers to async.
   private recordRolls(game: GameRecord, applied: AppliedAction[]): void {
     for (const item of applied) {
-      if (item.type !== 'check' && item.type !== 'roll_dice') continue;
+      if (!ROLL_ACTION_TYPES.has(item.type)) continue;
       const payload = (item.payload ?? {}) as {
         actorId?: string;
         notation?: string;
@@ -668,7 +841,7 @@ export class PlayService {
       text: narration,
     });
     for (const item of applied) {
-      if (item.type === 'check' || item.type === 'roll_dice') continue;
+      if (ROLL_ACTION_TYPES.has(item.type)) continue;
       play.insertStoryBeat(this.db(), {
         gameId: game.id,
         sessionId: game.sessionId,

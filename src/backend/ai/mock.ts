@@ -405,6 +405,14 @@ export class MockLlmProvider implements LlmProvider {
       const summary = combined.length <= 1200 ? combined : `${combined.slice(0, 500)} … ${combined.slice(-600)}`;
       return { summary };
     }
+    if (prompt.user.includes('CHARACTER_BACKSTORY:')) {
+      const name = extractMarker(prompt.user, 'NAME') ?? 'The character';
+      const archetype = extractMarker(prompt.user, 'ARCHETYPE') ?? 'adventurer';
+      const origin = extractMarker(prompt.user, 'ORIGIN') ?? 'unknown';
+      return {
+        backstory: `${name} is a ${origin} ${archetype.toLowerCase()} who left home after a job went wrong and someone they trusted took the blame. They want to clear that name and earn enough to never answer to anyone again. An old rival still owes them a debt, and would rather see them buried than pay it. ${name} has never told anyone what really happened that night.`,
+      };
+    }
     if (
       prompt.user.includes('NARRATOR_TURN:') ||
       prompt.user.includes('PLAYER_INTENTS:') ||

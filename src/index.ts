@@ -92,3 +92,5 @@ export {
   setEncounter,
   type SessionState,
 } from './state/index.js';
+
+export * as characters from './characters/index.js';

@@ -1,4 +1,6 @@
 import { parseProposeActions } from './schema/actions.js';
+import * as chars from './characters/character-service.js';
+import { syncWorldSheets } from './characters/sheets.js';
 import { parseGeneratedWorld } from './schema/worldgen.js';
 import { buildWorldGenPrompt, generateWorldDraft } from './ai/worldgen.js';
 import type { LlmProvider } from './ai/provider.js';
@@ -434,6 +436,36 @@ export class GameService {
 
   // --- Action proposals ---
 
+  // --- SRD character sheets ---
+
+  characterOptions(templateId: string) {
+    return chars.optionsForTemplate(this, templateId);
+  }
+
+  characterOptionsForWorld(worldId: string) {
+    return chars.optionsForWorld(this, worldId);
+  }
+
+  rollAbilityScores(input: { worldId: string; gameId?: string | null; memberId?: string | null; seed?: number }) {
+    return chars.rollAbilityScores(this, input);
+  }
+
+  createSheetCharacter(input: chars.CreateSheetCharacterInput) {
+    return chars.createSheetCharacter(this, input);
+  }
+
+  getCharacterSheet(actorId: string) {
+    return chars.getCharacterSheet(this, actorId);
+  }
+
+  levelUpCharacter(sessionId: string, actorId: string, input: unknown, by?: string) {
+    return chars.levelUpCharacter(this, sessionId, actorId, input, by);
+  }
+
+  rollFromSheet(sessionId: string, actorId: string, request: unknown, proposedBy?: string) {
+    return chars.rollFromSheet(this, sessionId, actorId, request, proposedBy);
+  }
+
   proposeActions(sessionId: string, raw: ProposeActionsInput | unknown): ProposeActionsResult {
     const session = store.requireSession(this.db, sessionId);
     let input: ProposeActionsInput;
@@ -480,6 +512,8 @@ export class GameService {
           rngConsumed: 0,
         };
         const results = input.actions.map((action: ActionProposal) => applyOne(ctx, action));
+        // Keep sheet-derived AC/speed in step with equipment changes.
+        syncWorldSheets(this.db, world);
         const updated = store.bumpSessionVersion(
           this.db,
           fresh,

@@ -5,6 +5,7 @@ import fastifyStatic from '@fastify/static';
 import type { GameService } from '../service.js';
 import { PlayService } from '../play/play-service.js';
 import { playRoutes } from './play-routes.js';
+import { SRD_LICENSE } from '../../characters/attribution.js';
 
 export interface AppOptions {
   service: GameService;
@@ -26,6 +27,37 @@ const api: FastifyPluginAsync<{ service: GameService }> = async (app, opts) => {
   app.post('/templates', async (req, reply) => {
     const template = service.createCustomTemplate(req.body as Parameters<GameService['createCustomTemplate']>[0]);
     return reply.code(201).send({ template });
+  });
+
+  // --- SRD character sheets (no auth; for tools and tests — the web app uses /play routes) ---
+  app.get('/srd/attribution', async () => ({ license: SRD_LICENSE }));
+  app.get('/characters/options', async (req) => {
+    const { templateId } = req.query as { templateId?: string };
+    return service.characterOptions(templateId ?? 'fantasy');
+  });
+  app.post('/worlds/:worldId/ability-rolls', async (req, reply) => {
+    const { worldId } = req.params as { worldId: string };
+    const body = (req.body ?? {}) as { seed?: number };
+    return reply.code(201).send({ rollSet: service.rollAbilityScores({ worldId, seed: body.seed }) });
+  });
+  app.post('/worlds/:worldId/sheet-characters', async (req, reply) => {
+    const { worldId } = req.params as { worldId: string };
+    const body = (req.body ?? {}) as { sessionId?: string; playerId?: string };
+    if (!body.sessionId) throw new GameError('VALIDATION_FAILED', 'sessionId is required');
+    const result = service.createSheetCharacter({ worldId, sessionId: body.sessionId, playerId: body.playerId, choices: body });
+    return reply.code(201).send(result);
+  });
+  app.get('/characters/:actorId/sheet', async (req) => {
+    const { actorId } = req.params as { actorId: string };
+    return service.getCharacterSheet(actorId);
+  });
+  app.post('/sessions/:sessionId/characters/:actorId/level-up', async (req) => {
+    const { sessionId, actorId } = req.params as { sessionId: string; actorId: string };
+    return service.levelUpCharacter(sessionId, actorId, req.body);
+  });
+  app.post('/sessions/:sessionId/characters/:actorId/roll', async (req) => {
+    const { sessionId, actorId } = req.params as { sessionId: string; actorId: string };
+    return service.rollFromSheet(sessionId, actorId, req.body, 'api');
   });
 
   app.post('/players', async (req, reply) => {
