@@ -3,7 +3,7 @@ dist/
 *.log
 .DS_Store
 coverage/
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm
