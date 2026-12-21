@@ -47,6 +47,7 @@ export interface CreateGameInput {
 
 export class PlayService {
   readonly hub: RealtimeHub;
+  private readonly resolvingGames = new Set<string>();
 
   constructor(
     public readonly games: GameService,
@@ -59,6 +60,27 @@ export class PlayService {
     return this.games.db;
   }
 
+  private assertNotResolving(gameId: string, action = 'That action'): void {
+    if (this.resolvingGames.has(gameId)) {
+      throw new GameError(
+        'CONFLICT',
+        `${action} cannot run while a turn is resolving; please wait a moment`,
+        { gameId },
+        409,
+      );
+    }
+  }
+
+  private async withGameLock<T>(gameId: string, action: string, fn: () => Promise<T>): Promise<T> {
+    this.assertNotResolving(gameId, action);
+    this.resolvingGames.add(gameId);
+    try {
+      return await fn();
+    } finally {
+      this.resolvingGames.delete(gameId);
+    }
+  }
+
   requireMemberForGame(gameId: string, token: string): { game: GameRecord; member: GameMemberRecord } {
     const game = play.requireGame(this.db(), gameId);
     const member = play.getMemberByToken(this.db(), token);
@@ -69,15 +91,23 @@ export class PlayService {
   }
 
   async createGame(input: CreateGameInput) {
-    const hostName = input.hostName.trim();
+    if (!input || typeof input !== 'object') {
+      throw new GameError('VALIDATION_FAILED', 'Game creation payload is required');
+    }
+    const hostName = typeof input.hostName === 'string' ? input.hostName.trim() : '';
+    const concept = typeof input.concept === 'string' ? input.concept.trim() : '';
+    const templateId = typeof input.templateId === 'string' ? input.templateId.trim() : '';
     if (!hostName) throw new GameError('VALIDATION_FAILED', 'Host display name is required');
-    if (!input.concept.trim()) throw new GameError('VALIDATION_FAILED', 'A campaign concept is required');
+    if (hostName.length > 60) throw new GameError('VALIDATION_FAILED', 'Host display name is too long');
+    if (!concept) throw new GameError('VALIDATION_FAILED', 'A campaign concept is required');
+    if (concept.length > 2000) throw new GameError('VALIDATION_FAILED', 'Campaign concept is too long');
+    if (!templateId) throw new GameError('VALIDATION_FAILED', 'A genre templateId is required');
     const rating: ContentRating = input.contentRating === 'mature' ? 'mature' : 'teen';
 
     const host = this.games.createPlayer(hostName);
     const generated = await this.games.generateWorld({
-      concept: input.concept.trim(),
-      templateId: input.templateId,
+      concept,
+      templateId,
       createdBy: host.id,
       partyMode: true,
       seed: input.seed,
@@ -126,8 +156,12 @@ export class PlayService {
   }
 
   joinGame(inviteCode: string, displayName: string) {
-    const name = displayName.trim();
+    if (typeof inviteCode !== 'string' || !inviteCode.trim()) {
+      throw new GameError('VALIDATION_FAILED', 'Invite code is required');
+    }
+    const name = typeof displayName === 'string' ? displayName.trim() : '';
     if (!name) throw new GameError('VALIDATION_FAILED', 'Display name is required');
+    if (name.length > 60) throw new GameError('VALIDATION_FAILED', 'Display name is too long');
     const game = play.requireGameByCode(this.db(), inviteCode);
     if (game.status === 'ended') {
       throw new GameError('INVALID_ACTION', 'This game has ended');
@@ -157,6 +191,7 @@ export class PlayService {
 
   createCharacter(gameId: string, token: string, input: CharacterCreateInput) {
     const { game, member } = this.requireMemberForGame(gameId, token);
+    this.assertNotResolving(game.id, 'Character creation');
     if (member.actorId) {
       throw new GameError('INVALID_ACTION', 'You already have a character in this game');
     }
@@ -234,14 +269,16 @@ export class PlayService {
 
   async submitIntent(gameId: string, token: string, text: string) {
     const { game, member } = this.requireMemberForGame(gameId, token);
+    this.assertNotResolving(game.id, 'Submitting an action');
     if (game.status !== 'playing') {
       throw new GameError('INVALID_ACTION', 'The game has not started yet');
     }
     if (!member.actorId) {
       throw new GameError('INVALID_ACTION', 'Create a character before submitting an action');
     }
-    const trimmed = text.trim();
+    const trimmed = typeof text === 'string' ? text.trim() : '';
     if (!trimmed) throw new GameError('VALIDATION_FAILED', 'Action text is required');
+    if (trimmed.length > 2000) throw new GameError('VALIDATION_FAILED', 'Action text is too long (max 2000 characters)');
     play.upsertIntent(this.db(), {
       gameId: game.id,
       sessionId: game.sessionId,
@@ -263,44 +300,52 @@ export class PlayService {
   async startGame(gameId: string, token: string) {
     const { game, member } = this.requireMemberForGame(gameId, token);
     if (!member.isHost) throw new GameError('UNAUTHORIZED', 'Only the host can start the game', undefined, 403);
-    if (game.status !== 'lobby') throw new GameError('INVALID_ACTION', 'The game has already started');
-    const members = play.listMembers(this.db(), game.id);
-    if (!members.some((m) => m.actorId)) {
-      throw new GameError('INVALID_ACTION', 'At least one player needs a character before starting');
-    }
-    play.updateGame(this.db(), game.id, { status: 'playing', turnRound: 1 });
-    const result = await this.runNarrator(play.requireGame(this.db(), game.id), { opening: true });
-    play.insertStoryBeat(this.db(), {
-      gameId: game.id,
-      sessionId: game.sessionId,
-      kind: 'system',
-      text: 'The game has started.',
+    return this.withGameLock(game.id, 'Starting the game', async () => {
+      const fresh = play.requireGame(this.db(), game.id);
+      if (fresh.status !== 'lobby') throw new GameError('INVALID_ACTION', 'The game has already started');
+      const members = play.listMembers(this.db(), fresh.id);
+      if (!members.some((m) => m.actorId)) {
+        throw new GameError('INVALID_ACTION', 'At least one player needs a character before starting');
+      }
+      // Run opening narration BEFORE marking the game as 'playing' so an LLM failure
+      // never bricks the game in a half-started state; the host can simply retry.
+      const result = await this.runNarrator(fresh, { opening: true });
+      play.updateGame(this.db(), fresh.id, { status: 'playing', turnRound: 1 });
+      play.insertStoryBeat(this.db(), {
+        gameId: fresh.id,
+        sessionId: fresh.sessionId,
+        kind: 'system',
+        text: 'The game has started.',
+      });
+      this.autoCheckpoint(fresh.id, 0);
+      const state = this.getPlayState(fresh.id, token);
+      this.hub.broadcast(fresh.id, 'state', state);
+      return { ...result, state };
     });
-    this.autoCheckpoint(game.id, 0);
-    const state = this.getPlayState(game.id, token);
-    this.hub.broadcast(game.id, 'state', state);
-    return { ...result, state };
   }
 
   async resolveTurn(gameId: string, token: string, opts: { auto?: boolean } = {}) {
     const { game, member } = this.requireMemberForGame(gameId, token);
-    if (game.status !== 'playing') {
-      throw new GameError('INVALID_ACTION', 'The game is not in play');
-    }
     if (!opts.auto && !member.isHost) {
       throw new GameError('UNAUTHORIZED', 'Only the host can advance the turn', undefined, 403);
     }
-    const intents = play.listIntents(this.db(), game.id, game.turnRound);
-    if (intents.length === 0) {
-      throw new GameError('INVALID_ACTION', 'No actions have been submitted this turn');
-    }
-    const result = await this.runNarrator(game, { opening: false });
-    const resolvedRound = game.turnRound;
-    play.updateGame(this.db(), game.id, { turnRound: game.turnRound + 1 });
-    this.autoCheckpoint(game.id, resolvedRound);
-    const state = this.getPlayState(game.id, token);
-    this.hub.broadcast(game.id, 'state', state);
-    return { ...result, state };
+    return this.withGameLock(game.id, 'Resolving the turn', async () => {
+      const fresh = play.requireGame(this.db(), game.id);
+      if (fresh.status !== 'playing') {
+        throw new GameError('INVALID_ACTION', 'The game is not in play');
+      }
+      const intents = play.listIntents(this.db(), fresh.id, fresh.turnRound);
+      if (intents.length === 0) {
+        throw new GameError('INVALID_ACTION', 'No actions have been submitted this turn');
+      }
+      const result = await this.runNarrator(fresh, { opening: false });
+      const resolvedRound = fresh.turnRound;
+      play.updateGame(this.db(), fresh.id, { turnRound: fresh.turnRound + 1 });
+      this.autoCheckpoint(fresh.id, resolvedRound);
+      const state = this.getPlayState(fresh.id, token);
+      this.hub.broadcast(fresh.id, 'state', state);
+      return { ...result, state };
+    });
   }
 
   getPlayState(gameId: string, token: string) {
@@ -438,6 +483,7 @@ export class PlayService {
 
   createSheetCharacter(gameId: string, token: string, choices: unknown) {
     const { game, member } = this.requireMemberForGame(gameId, token);
+    this.assertNotResolving(game.id, 'Character creation');
     if (member.actorId) throw new GameError('INVALID_ACTION', 'You already have a character in this game');
     const created = this.games.createSheetCharacter({
       worldId: game.worldId,
@@ -526,7 +572,8 @@ export class PlayService {
 
   createSave(gameId: string, token: string, name?: string) {
     const { game, member } = this.requireMemberForGame(gameId, token);
-    const trimmed = (name ?? '').trim();
+    this.assertNotResolving(game.id, 'Creating a save');
+    const trimmed = (typeof name === 'string' ? name : '').trim().slice(0, 100);
     const save = this.db().transaction(() =>
       saves.createSavePoint(this.db(), {
         game,
@@ -546,6 +593,7 @@ export class PlayService {
     if (!member.isHost) {
       throw new GameError('UNAUTHORIZED', 'Only the host can load a save', undefined, 403);
     }
+    this.assertNotResolving(game.id, 'Loading a save');
     const save = saves.requireSavePoint(this.db(), saveId);
     const result = this.db().transaction(() =>
       saves.restoreSavePoint(this.db(), game.id, save, member.displayName),
@@ -558,8 +606,9 @@ export class PlayService {
   continueCampaigns(campaigns: Array<{ gameId: string; token: string }>): {
     campaigns: ContinueCampaign[];
   } {
+    if (!Array.isArray(campaigns)) return { campaigns: [] };
     const out: ContinueCampaign[] = [];
-    for (const entry of campaigns) {
+    for (const entry of campaigns.slice(0, 50)) {
       if (!entry?.gameId || !entry?.token) continue;
       const member = play.getMemberByToken(this.db(), entry.token);
       const game = play.getGame(this.db(), entry.gameId);

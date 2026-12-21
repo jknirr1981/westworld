@@ -350,7 +350,9 @@ export function insertStoryBeat(
 export function listStory(db: Db, gameId: string, limit = 200): StoryBeat[] {
   const rows = db
     .prepare(
-      `SELECT * FROM story_beats WHERE game_id = ? ORDER BY at ASC, id ASC LIMIT ?`,
+      `SELECT * FROM (
+        SELECT * FROM story_beats WHERE game_id = ? ORDER BY at DESC, id DESC LIMIT ?
+      ) recent ORDER BY at ASC, id ASC`,
     )
     .all(gameId, limit) as Array<{
     id: string;
@@ -414,7 +416,9 @@ export function insertRoll(
 
 export function listRolls(db: Db, gameId: string, limit = 100): RollLogEntry[] {
   const rows = db
-    .prepare(`SELECT * FROM roll_log WHERE game_id = ? ORDER BY at ASC, id ASC LIMIT ?`)
+    .prepare(`SELECT * FROM (
+        SELECT * FROM roll_log WHERE game_id = ? ORDER BY at DESC, id DESC LIMIT ?
+      ) recent ORDER BY at ASC, id ASC`)
     .all(gameId, limit) as Array<{
     id: string;
     game_id: string;

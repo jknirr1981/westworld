@@ -48,8 +48,28 @@ export function migrate(db: Db): void {
   }
 }
 
+let lastIsoMs = 0;
+let lastIsoSub = 0;
+
+/**
+ * Monotonic UTC ISO-8601 timestamp with 3-digit sub-millisecond tie-breaker.
+ * Strictly increasing even when many rows are inserted within the same millisecond,
+ * while remaining valid ISO-8601 for Date.parse() and portable across SQLite & Postgres.
+ */
 export function nowIso(): string {
-  return new Date().toISOString();
+  const now = Date.now();
+  if (now > lastIsoMs) {
+    lastIsoMs = now;
+    lastIsoSub = 0;
+  } else {
+    lastIsoSub += 1;
+    if (lastIsoSub >= 1000) {
+      lastIsoMs += 1;
+      lastIsoSub = 0;
+    }
+  }
+  const base = new Date(lastIsoMs).toISOString(); // YYYY-MM-DDTHH:mm:ss.sssZ
+  return `${base.slice(0, -1)}${String(lastIsoSub).padStart(3, '0')}Z`;
 }
 
 export function newId(): string {

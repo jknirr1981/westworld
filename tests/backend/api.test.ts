@@ -10,7 +10,9 @@ afterEach(() => {
 describe('HTTP API', () => {
   it('lists templates, generates a world, and applies actions through the HTTP contract', async () => {
     const service = new GameService();
-    const app = await createApp({ service });
+    const adminKey = 'test-admin-secret';
+    const adminHeaders = { 'x-admin-key': adminKey };
+    const app = await createApp({ service, adminApiKey: adminKey });
 
     const templates = await app.inject({ method: 'GET', url: '/api/templates' });
     expect(templates.statusCode).toBe(200);
@@ -25,6 +27,7 @@ describe('HTTP API', () => {
     const generated = await app.inject({
       method: 'POST',
       url: '/api/worlds/generate',
+      headers: adminHeaders,
       payload: {
         concept: 'A Bond-style infiltration of a Monte Carlo arms auction.',
         templateId: 'spy',
@@ -41,6 +44,7 @@ describe('HTTP API', () => {
     const prompt = await app.inject({
       method: 'POST',
       url: '/api/worlds/generate-prompt',
+      headers: adminHeaders,
       payload: { concept: 'A night in Cairo', templateId: 'spy' },
     });
     expect(prompt.statusCode).toBe(200);
@@ -49,6 +53,7 @@ describe('HTTP API', () => {
     const damaged = await app.inject({
       method: 'POST',
       url: `/api/sessions/${body.session.id}/actions`,
+      headers: adminHeaders,
       payload: {
         expectedVersion: body.session.version,
         proposedBy: 'test',
@@ -63,6 +68,7 @@ describe('HTTP API', () => {
     const stale = await app.inject({
       method: 'POST',
       url: `/api/sessions/${body.session.id}/actions`,
+      headers: adminHeaders,
       payload: {
         expectedVersion: body.session.version,
         actions: [{ type: 'damage', actorId: hero.id, amount: 1, damageType: 'blunt' }],
@@ -73,6 +79,7 @@ describe('HTTP API', () => {
     const snap = await app.inject({
       method: 'GET',
       url: `/api/sessions/${body.session.id}/narration`,
+      headers: adminHeaders,
     });
     expect(snap.statusCode).toBe(200);
     expect((snap.json() as { narration: { session: { version: number } } }).narration.session.version).toBe(

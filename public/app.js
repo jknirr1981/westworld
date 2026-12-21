@@ -180,8 +180,7 @@ function connectStream() {
         await refreshOpenSheet();
       }
       store.rememberCurrent(state.play);
-      render();
-      scrollStory();
+      render({ fromSse: true });
     } catch { /* ignore malformed */ }
   });
   es.addEventListener('roll', (ev) => {
@@ -233,14 +232,91 @@ function viewConfirm() {
   </div>`;
 }
 
-function render() {
+function syncLiveInputs() {
+  const intentEl = $('#intent-form textarea[name="intent"]');
+  if (intentEl) state.intent = intentEl.value;
+  const saveEl = $('#save-form input[name="name"]');
+  if (saveEl) state.saveName = saveEl.value;
+  const charNameEl = $('#char-form input[name="name"]');
+  if (charNameEl) state.char.name = charNameEl.value;
+  const charBackstoryEl = $('#char-form textarea[name="backstory"]');
+  if (charBackstoryEl) state.char.backstory = charBackstoryEl.value;
+  const hostNameEl = $('#create-form input[name="hostName"]');
+  if (hostNameEl) state.draft.hostName = hostNameEl.value;
+  const conceptEl = $('#create-form textarea[name="concept"]');
+  if (conceptEl) state.draft.concept = conceptEl.value;
+}
+
+function captureFocusState() {
+  const active = document.activeElement;
+  const view = $('#view');
+  let focus = null;
+  if (active && view && view.contains(active) && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.tagName === 'SELECT')) {
+    const form = active.closest('form');
+    const name = active.getAttribute('name');
+    const dataStat = active.getAttribute('data-stat');
+    const dataField = active.getAttribute('data-field');
+    let selector = null;
+    if (form?.id && name) selector = `#${form.id} ${active.tagName.toLowerCase()}[name="${CSS.escape(name)}"]`;
+    else if (form?.id && dataStat) selector = `#${form.id} [data-stat="${CSS.escape(dataStat)}"]`;
+    else if (dataField) selector = `[data-field="${CSS.escape(dataField)}"]`;
+    if (selector) {
+      focus = {
+        selector,
+        selectionStart: typeof active.selectionStart === 'number' ? active.selectionStart : null,
+        selectionEnd: typeof active.selectionEnd === 'number' ? active.selectionEnd : null,
+        scrollTop: active.scrollTop || 0,
+      };
+    }
+  }
+  const storyBox = $('.story');
+  const storyScroll = storyBox
+    ? {
+        scrollTop: storyBox.scrollTop,
+        wasAtBottom: storyBox.scrollHeight - storyBox.scrollTop - storyBox.clientHeight < 48,
+      }
+    : null;
+  return { focus, storyScroll };
+}
+
+function restoreFocusState(snap, fromSse) {
+  if (snap.storyScroll) {
+    const storyBox = $('.story');
+    if (storyBox) {
+      if (snap.storyScroll.wasAtBottom) storyBox.scrollTop = storyBox.scrollHeight;
+      else storyBox.scrollTop = snap.storyScroll.scrollTop;
+    }
+  } else if (fromSse) {
+    scrollStory();
+  }
+  if (snap.focus) {
+    const target = $(snap.focus.selector);
+    if (target && !target.disabled) {
+      try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+      if (snap.focus.selectionStart != null && typeof target.setSelectionRange === 'function') {
+        const len = target.value.length;
+        try {
+          target.setSelectionRange(
+            Math.min(snap.focus.selectionStart, len),
+            Math.min(snap.focus.selectionEnd ?? snap.focus.selectionStart, len),
+          );
+        } catch { /* non-text input */ }
+      }
+      target.scrollTop = snap.focus.scrollTop;
+    }
+  }
+}
+
+function render(opts = {}) {
+  syncLiveInputs();
+  const snap = captureFocusState();
   $('#title').textContent = titleForView();
   const meta = $('#top-meta');
   if (state.play) {
     meta.classList.remove('hidden');
     const live = !!state.sse && state.sse.readyState !== 2;
     meta.innerHTML = `<div><span class="status-dot ${live ? '' : 'off'}"></span>${escapeHtml(state.play.game.status)} · code <strong>${escapeHtml(state.play.game.inviteCode)}</strong></div>
-      <div class="muted">round ${state.play.game.turnRound} · ${escapeHtml(state.play.you.displayName)}</div>
+      <div class="muted">round ${escapeHtml(state.play.game.turnRound)} · ${escapeHtml(state.play.you.displayName)}</div>
       <div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" class="ghost" id="leave-btn">Leave table</button></div>`;
   } else {
     meta.classList.add('hidden');
@@ -258,6 +334,7 @@ function render() {
   bind();
   bindCreator();
   bindSheet();
+  restoreFocusState(snap, !!opts.fromSse);
 }
 
 function viewContinue() {
@@ -304,7 +381,7 @@ function viewHome() {
 
 function viewCreate() {
   const cards = state.templates.map((t) => `
-    <div class="genre ${state.selectedTemplate === t.id ? 'selected' : ''}" data-template="${t.id}">
+    <div class="genre ${state.selectedTemplate === t.id ? 'selected' : ''}" data-template="${escapeHtml(t.id)}">
       <h3>${escapeHtml(t.name)}</h3>
       <p>${escapeHtml(t.description)}</p>
     </div>`).join('');
@@ -394,11 +471,11 @@ function viewLobby() {
   }
   const role = roles.find((r) => r.id === state.char.roleId);
   const stats = (tpl?.stats || []).map((s) => `<label>${escapeHtml(s.name)}
-    <input type="number" data-stat="${s.id}" value="${state.char.stats[s.id] ?? s.default}" min="${s.min}" max="${s.max}" />
+    <input type="number" data-stat="${escapeHtml(s.id)}" value="${escapeHtml(state.char.stats[s.id] ?? s.default)}" min="${escapeHtml(s.min)}" max="${escapeHtml(s.max)}" />
   </label>`).join('');
   const charForm = you.character
     ? `<div class="card yours"><h3>${escapeHtml(you.character.name)}</h3><p class="muted">${escapeHtml(you.sheet ? sheetTagline(you.sheet) : you.character.concept)}</p>${resourceLine(you.character)}
-        ${you.sheet ? `<div class="row"><button type="button" data-sheet="${you.actorId}">Open character sheet</button></div>` : ''}</div>`
+        ${you.sheet ? `<div class="row"><button type="button" data-sheet="${escapeHtml(you.actorId)}">Open character sheet</button></div>` : ''}</div>`
     : !state.quickCreate
     ? `<div class="grid">
         <p class="muted">Build a full character: pick an origin and a class, roll or assign ability scores, choose skills and gear. The engine applies the SRD 5e rules for your class automatically.</p>
@@ -409,7 +486,7 @@ function viewLobby() {
         <p class="muted">Quick create uses the genre's simple stat block (no class sheet). <a href="#" id="full-create">Use the full creator instead</a>.</p>
         <label>Character name<input name="name" required value="${escapeHtml(state.char.name)}" placeholder="Your operative" /></label>
         <label>Role
-          <select name="roleId">${roles.map((r) => `<option value="${r.id}" ${r.id === state.char.roleId ? 'selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}</select>
+          <select name="roleId">${roles.map((r) => `<option value="${escapeHtml(r.id)}" ${r.id === state.char.roleId ? 'selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}</select>
         </label>
         <p class="muted">${escapeHtml(role?.description || '')}</p>
         <label>Stats
@@ -449,18 +526,18 @@ function viewGame() {
     <div>${escapeHtml(b.text)}</div>
   </article>`).join('') || '<p class="muted">The story will appear here.</p>';
   const party = (play.party || []).map((a) => `<div class="card ${a.id === play.you.actorId ? 'yours' : ''}">
-    <div class="row" style="justify-content:space-between"><strong>${escapeHtml(a.name)}</strong>${play.sheets?.[a.id] ? `<button type="button" class="ghost small-btn" data-sheet="${a.id}">Sheet</button>` : ''}</div>
+    <div class="row" style="justify-content:space-between"><strong>${escapeHtml(a.name)}</strong>${play.sheets?.[a.id] ? `<button type="button" class="ghost small-btn" data-sheet="${escapeHtml(a.id)}">Sheet</button>` : ''}</div>
     <div class="muted">${play.sheets?.[a.id] ? escapeHtml(`Level ${play.sheets[a.id].level} ${play.sheets[a.id].race} ${play.sheets[a.id].archetype} · AC ${play.sheets[a.id].armorClass}`) : escapeHtml(a.concept || a.kind)}</div>
     ${resourceLine(a)}
-    <div class="muted">${(a.conditions || []).map((c) => c.conditionId).join(', ')}</div>
+    <div class="muted">${(a.conditions || []).map((c) => escapeHtml(c.conditionId)).join(', ')}</div>
   </div>`).join('');
   const foes = (play.opponents || []).map((a) => `<div class="card">
     <strong>${escapeHtml(a.name)}</strong>
     ${resourceLine(a)}
-    <div class="muted">${(a.conditions || []).map((c) => c.conditionId).join(', ') || 'visible in this scene'}</div>
+    <div class="muted">${(a.conditions || []).map((c) => escapeHtml(c.conditionId)).join(', ') || 'visible in this scene'}</div>
   </div>`).join('') || '<p class="muted">No opponents in the open yet.</p>';
   const you = play.you.character;
-  const inv = (you?.inventory || []).map((i) => `${i.quantity > 1 ? i.quantity + '× ' : ''}${i.item.name}${i.equipped ? ' (equipped)' : ''}`).join('<br>') || 'Empty pockets.';
+  const inv = (you?.inventory || []).map((i) => `${i.quantity > 1 ? escapeHtml(i.quantity) + '× ' : ''}${escapeHtml(i.item.name)}${i.equipped ? ' (equipped)' : ''}`).join('<br>') || 'Empty pockets.';
   const rolls = (play.rolls || []).slice(-12).map((r) => `<div class="beat roll">${escapeHtml(r.summary)}</div>`).join('') || '<p class="muted">Rolls will land here.</p>';
   const waiting = play.waitingOn?.length ? `Waiting on ${play.waitingOn.join(', ')}` : 'Everyone has submitted.';
   return `<div class="grid game">
@@ -555,7 +632,11 @@ function bind() {
     } finally { state.busy = false; render(); }
   }));
   const saveForm = $('#save-form');
-  if (saveForm) saveForm.addEventListener('submit', async (e) => {
+  if (saveForm) {
+    saveForm.querySelector('input[name="name"]')?.addEventListener('input', (e) => {
+      state.saveName = e.target.value;
+    });
+    saveForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = String(new FormData(saveForm).get('name') || '');
     state.saveName = name;
@@ -566,7 +647,8 @@ function bind() {
       state.saveName = '';
     } catch (err) { state.error = err.message; }
     finally { state.busy = false; render(); }
-  });
+    });
+  }
   document.querySelectorAll('[data-load]').forEach((btn) => btn.addEventListener('click', () => {
     const saveId = btn.getAttribute('data-load');
     const save = (state.play?.saves || []).find((s) => s.id === saveId);
@@ -631,6 +713,8 @@ function bind() {
   });
   const charForm = $('#char-form');
   if (charForm) {
+    charForm.querySelector('input[name="name"]')?.addEventListener('input', (e) => { state.char.name = e.target.value; });
+    charForm.querySelector('textarea[name="backstory"]')?.addEventListener('input', (e) => { state.char.backstory = e.target.value; });
     charForm.querySelectorAll('[data-stat]').forEach((inp) => {
       inp.addEventListener('change', () => { state.char.stats[inp.getAttribute('data-stat')] = Number(inp.value); });
     });
@@ -676,7 +760,11 @@ function bind() {
     finally { state.busy = false; render(); scrollStory(); }
   });
   const intent = $('#intent-form');
-  if (intent) intent.addEventListener('submit', async (e) => {
+  if (intent) {
+    intent.querySelector('textarea[name="intent"]')?.addEventListener('input', (e) => {
+      state.intent = e.target.value;
+    });
+    intent.addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = new FormData(intent).get('intent');
     state.intent = text;
@@ -687,7 +775,8 @@ function bind() {
       state.intent = '';
     } catch (err) { state.error = err.message; }
     finally { state.busy = false; render(); scrollStory(); }
-  });
+    });
+  }
   $('#resolve-btn')?.addEventListener('click', async () => {
     state.busy = true; state.error = ''; render();
     try {

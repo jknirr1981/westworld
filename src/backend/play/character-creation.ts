@@ -66,7 +66,10 @@ export function validateCharacterCreation(
   template: GenreTemplate,
   input: CharacterCreateInput,
 ): ValidatedCharacterCreate {
-  const name = input.name?.trim();
+  if (!input || typeof input !== 'object') {
+    throw new GameError('VALIDATION_FAILED', 'Character data is required');
+  }
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
   if (!name) throw new GameError('VALIDATION_FAILED', 'Character name is required');
   if (name.length > 60) throw new GameError('VALIDATION_FAILED', 'Character name is too long');
 
@@ -89,8 +92,8 @@ export function validateCharacterCreation(
   const stats: Record<string, number> = {};
   for (const def of template.stats) {
     const value = input.stats?.[def.id];
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-      throw new GameError('VALIDATION_FAILED', `Missing stat '${def.id}'`);
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw new GameError('VALIDATION_FAILED', `Stat '${def.id}' must be a whole number`);
     }
     const lo = Math.max(def.min, rules.pointBuyMin);
     const hi = Math.min(def.max, rules.pointBuyMax);
@@ -146,7 +149,7 @@ export function validateCharacterCreation(
     name,
     role,
     stats,
-    backstory: (input.backstory ?? '').trim(),
+    backstory: (typeof input.backstory === 'string' ? input.backstory : '').trim().slice(0, 1500),
     method: input.method,
   };
 }

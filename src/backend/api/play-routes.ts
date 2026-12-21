@@ -14,8 +14,13 @@ function tokenOf(req: FastifyRequest): string {
   throw new GameError('UNAUTHORIZED', 'Missing player token', undefined, 401);
 }
 
-export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app, opts) => {
-  const { play } = opts;
+function bodyObj(req: FastifyRequest): Record<string, unknown> {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return {};
+  return req.body as Record<string, unknown>;
+}
+
+export const playRoutes: FastifyPluginAsync<{ play: PlayService; corsOrigin?: string }> = async (app, opts) => {
+  const { play, corsOrigin } = opts;
 
   app.get('/play/templates', async () => {
     return {
@@ -35,7 +40,7 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app,
   });
 
   app.post('/play/games', async (req, reply) => {
-    const body = req.body as {
+    const body = bodyObj(req) as {
       templateId: string;
       concept: string;
       hostName: string;
@@ -47,7 +52,7 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app,
   });
 
   app.post('/play/games/join', async (req, reply) => {
-    const body = req.body as { inviteCode: string; displayName: string };
+    const body = bodyObj(req) as { inviteCode?: string; displayName?: string };
     const result = play.joinGame(body.inviteCode ?? '', body.displayName ?? '');
     return reply.code(201).send(result);
   });
@@ -101,8 +106,8 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app,
 
   app.post('/play/games/:id/intent', async (req) => {
     const { id } = req.params as { id: string };
-    const body = req.body as { text: string };
-    return play.submitIntent(id, tokenOf(req), body.text ?? '');
+    const body = bodyObj(req) as { text?: string };
+    return play.submitIntent(id, tokenOf(req), typeof body.text === 'string' ? body.text : '');
   });
 
   app.post('/play/games/:id/start', async (req) => {
@@ -123,13 +128,15 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app,
 
     reply.hijack();
     const raw = reply.raw;
-    raw.writeHead(200, {
+    const headers: Record<string, string> = {
       'content-type': 'text/event-stream',
       'cache-control': 'no-cache, no-transform',
       connection: 'keep-alive',
-      'access-control-allow-origin': '*',
       'x-accel-buffering': 'no',
-    });
+      'x-content-type-options': 'nosniff',
+    };
+    if (corsOrigin) headers['access-control-allow-origin'] = corsOrigin;
+    raw.writeHead(200, headers);
     const send = (event: string, data: unknown) => {
       raw.write(`event: ${event}\n`);
       raw.write(`data: ${JSON.stringify(data)}\n\n`);
@@ -137,10 +144,16 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app,
     send('state', initial);
     const unsubscribe = play.hub.subscribe(id, (evt) => {
       // Rebuild per-player state so "you" and save lists stay correct for every client.
-      if (evt.type === 'state') {
-        send('state', play.getPlayState(id, token));
-      } else {
-        send(evt.type, evt.payload ?? evt);
+      try {
+        if (evt.type === 'state') {
+          send('state', play.getPlayState(id, token));
+        } else {
+          send(evt.type, evt.payload ?? evt);
+        }
+      } catch {
+        clearInterval(heartbeat);
+        unsubscribe();
+        try { raw.end(); } catch { /* ignore */ }
       }
     });
     const heartbeat = setInterval(() => {
@@ -158,8 +171,8 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app,
   });
 
   app.post('/play/continue', async (req) => {
-    const body = req.body as { campaigns?: Array<{ gameId: string; token: string }> };
-    return play.continueCampaigns(body.campaigns ?? []);
+    const body = bodyObj(req) as { campaigns?: Array<{ gameId: string; token: string }> };
+    return play.continueCampaigns(Array.isArray(body.campaigns) ? body.campaigns : []);
   });
 
   app.get('/play/games/:id/saves', async (req) => {
@@ -169,8 +182,8 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService }> = async (app,
 
   app.post('/play/games/:id/saves', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = req.body as { name?: string };
-    const result = play.createSave(id, tokenOf(req), body.name);
+    const body = bodyObj(req) as { name?: string };
+    const result = play.createSave(id, tokenOf(req), typeof body.name === 'string' ? body.name : undefined);
     return reply.code(201).send(result);
   });
 

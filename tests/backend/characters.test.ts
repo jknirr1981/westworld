@@ -150,27 +150,30 @@ describe('sheet roll endpoints', () => {
 
   it('exposes generic SRD routes', async () => {
     const { games, play, created } = await table('spy');
-    const app = await createApp({ service: games, play });
+    const adminKey = 'test-admin-secret';
+    const ah = { 'x-admin-key': adminKey };
+    const app = await createApp({ service: games, play, adminApiKey: adminKey });
     const attr = await app.inject({ method: 'GET', url: '/api/srd/attribution' });
     expect(attr.json().license.attribution).toMatch(/Wizards of the Coast/);
     const opts = await app.inject({ method: 'GET', url: '/api/characters/options?templateId=wwii' });
     const names = opts.json().classes.map((c: { archetype: string }) => c.archetype);
     expect(names).toEqual(expect.arrayContaining(['Infantry', 'Medic', 'Sniper', 'Officer']));
-    const rolled = await app.inject({ method: 'POST', url: `/api/worlds/${created.game.worldId}/ability-rolls`, payload: { seed: 5 } });
+    const rolled = await app.inject({ method: 'POST', url: `/api/worlds/${created.game.worldId}/ability-rolls`, headers: ah, payload: { seed: 5 } });
     expect(rolled.statusCode).toBe(201);
-    const again = await app.inject({ method: 'POST', url: `/api/worlds/${created.game.worldId}/ability-rolls`, payload: { seed: 5 } });
+    const again = await app.inject({ method: 'POST', url: `/api/worlds/${created.game.worldId}/ability-rolls`, headers: ah, payload: { seed: 5 } });
     expect(again.json().rollSet.values).toEqual(rolled.json().rollSet.values);
     const made = await app.inject({
       method: 'POST',
       url: `/api/worlds/${created.game.worldId}/sheet-characters`,
+      headers: ah,
       payload: { ...FIGHTER, raceId: 'human', subraceId: undefined, sessionId: created.game.sessionId },
     });
     expect(made.statusCode).toBe(201);
     expect(made.json().sheet.identity.archetype).toBe('Operative');
     const id = made.json().character.id;
-    const roll = await app.inject({ method: 'POST', url: `/api/sessions/${created.game.sessionId}/characters/${id}/roll`, payload: { kind: 'initiative' } });
+    const roll = await app.inject({ method: 'POST', url: `/api/sessions/${created.game.sessionId}/characters/${id}/roll`, headers: ah, payload: { kind: 'initiative' } });
     expect(roll.statusCode).toBe(200);
-    const sh = await app.inject({ method: 'GET', url: `/api/characters/${id}/sheet` });
+    const sh = await app.inject({ method: 'GET', url: `/api/characters/${id}/sheet`, headers: ah });
     expect(sh.statusCode).toBe(200);
     await app.close();
     games.close();

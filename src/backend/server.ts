@@ -16,7 +16,13 @@ const db = openDatabase({ filePath: databasePath });
 const service = new GameService({ db, llm });
 const play = new PlayService(service);
 
-const app = await createApp({ service, play, logger: true });
+const app = await createApp({
+  service,
+  play,
+  logger: true,
+  adminApiKey: process.env.ADMIN_API_KEY || undefined,
+  corsOrigin: process.env.CORS_ORIGIN || undefined,
+});
 
 const shutdown = async () => {
   await app.close();

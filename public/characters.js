@@ -131,14 +131,14 @@ function stepVisible(id) {
 const visibleSteps = () => CREATOR_STEPS.filter((s) => stepVisible(s.id));
 
 function chip(name, value, checked, label, disabled = false, type = 'checkbox') {
-  return `<label class="chip ${checked ? 'on' : ''} ${disabled ? 'off' : ''}"><input type="${type}" name="${name}" value="${escapeHtml(value)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}/> ${escapeHtml(label)}</label>`;
+  return `<label class="chip ${checked ? 'on' : ''} ${disabled ? 'off' : ''}"><input type="${escapeHtml(type)}" name="${escapeHtml(name)}" value="${escapeHtml(value)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}/> ${escapeHtml(label)}</label>`;
 }
 
 function stepRace() {
   const o = opt(); const c = C(); const r = selRace(); const s = selSub();
   const cards = o.races.map((x) => {
     const bonus = Object.entries(x.abilityBonuses).map(([a, v]) => `${ABIL_SHORT[a]} ${sgn(v)}`).join(' ') || (x.abilityChoice ? `+${x.abilityChoice.amount} to ${x.abilityChoice.count} of your choice` : '');
-    return `<button type="button" class="pick ${x.id === c.raceId ? 'selected' : ''}" data-race="${x.id}"><strong>${escapeHtml(x.name)}</strong><span>${escapeHtml(bonus)} · ${x.speed} ft</span></button>`;
+    return `<button type="button" class="pick ${x.id === c.raceId ? 'selected' : ''}" data-race="${escapeHtml(x.id)}"><strong>${escapeHtml(x.name)}</strong><span>${escapeHtml(bonus)} · ${x.speed} ft</span></button>`;
   }).join('');
   const subs = r && r.subraces.length > 1 ? `<label>Subrace<select data-field="subraceId"><option value="">Choose…</option>${r.subraces.map((x) => `<option value="${x.id}" ${x.id === c.subraceId ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('')}</select></label>` : '';
   const anc = r?.draconicAncestry ? `<label>Draconic ancestry<select data-field="draconicAncestry"><option value="">Choose…</option>${o.draconicAncestries.map((a) => `<option value="${a.id}" ${a.id === c.draconicAncestry ? 'selected' : ''}>${escapeHtml(a.name)} — ${escapeHtml(a.damageType)}</option>`).join('')}</select></label>` : '';
@@ -153,14 +153,14 @@ function stepRace() {
 
 function stepClass() {
   const o = opt(); const c = C(); const cls = selClass();
-  const cards = o.classes.map((x) => `<button type="button" class="pick ${x.id === c.classId ? 'selected' : ''}" data-class="${x.id}">
+  const cards = o.classes.map((x) => `<button type="button" class="pick ${x.id === c.classId ? 'selected' : ''}" data-class="${escapeHtml(x.id)}">
       <strong>${escapeHtml(x.archetype)}</strong><span>${x.archetype !== x.name ? escapeHtml(x.name) + ' · ' : ''}d${x.hitDie} · ${x.primaryAbilities.map((a) => ABIL_SHORT[a]).join('/')}</span></button>`).join('');
   const feats = (cls?.features || []).filter((f) => f.level <= 3).map((f) => `<li><span class="lvl">L${f.level}</span> <strong>${escapeHtml(f.name)}</strong> — ${escapeHtml(f.summary)}</li>`).join('');
   const fs = cls?.fightingStyles.length ? `<label>Fighting style<select data-field="fightingStyle">${cls.fightingStyles.map((f) => `<option value="${f}" ${f === c.fightingStyle ? 'selected' : ''}>${escapeHtml(o.fightingStyles[f] || f)}</option>`).join('')}</select></label>` : '';
   return `<p class="muted">Pick a class. The engine applies the SRD 5e rules for it — hit points, proficiencies, features, and spell slots — automatically.</p>
     <div class="picks">${cards}</div>
     ${cls ? `<div class="card"><p>${escapeHtml(cls.description)}</p>
-      <p class="muted">Saves: ${cls.savingThrows.map((a) => abilityLabel(a)).join(', ')} · Armor: ${escapeHtml(cls.armorProficiencies.join(', ') || 'none')} · Subclass: ${escapeHtml(cls.subclass.name)} (level ${cls.subclass.level})</p>
+      <p class="muted">Saves: ${cls.savingThrows.map((a) => escapeHtml(abilityLabel(a))).join(', ')} · Armor: ${escapeHtml(cls.armorProficiencies.join(', ') || 'none')} · Subclass: ${escapeHtml(cls.subclass.name)} (level ${cls.subclass.level})</p>
       <ul class="traits">${feats}</ul></div>` : ''}
     ${fs}`;
 }
@@ -194,7 +194,7 @@ function stepAbilities() {
 function stepBackground() {
   const o = opt(); const c = C(); const bg = selBg();
   const pick = bg?.skillChoice ? `<label>Pick ${bg.skillChoice} skills</label><div class="chips">${o.skills.map((s) => chip('bgSkill', s.id, c.backgroundSkills.includes(s.id), s.label, (selRace()?.skillProficiencies || []).includes(s.id))).join('')}</div>` : '';
-  return `<div class="picks">${o.backgrounds.map((b) => `<button type="button" class="pick ${b.id === c.backgroundId ? 'selected' : ''}" data-bg="${b.id}"><strong>${escapeHtml(b.name)}</strong><span>${b.skillProficiencies.length ? b.skillProficiencies.map(skillLabel).join(', ') : 'choose 2 skills'}${b.srd ? ' · SRD' : ''}</span></button>`).join('')}</div>
+  return `<div class="picks">${o.backgrounds.map((b) => `<button type="button" class="pick ${b.id === c.backgroundId ? 'selected' : ''}" data-bg="${escapeHtml(b.id)}"><strong>${escapeHtml(b.name)}</strong><span>${b.skillProficiencies.length ? b.skillProficiencies.map((id) => escapeHtml(skillLabel(id))).join(', ') : 'choose 2 skills'}${b.srd ? ' · SRD' : ''}</span></button>`).join('')}</div>
     ${bg ? `<div class="card"><strong>${escapeHtml(bg.feature.name)}</strong><p class="muted">${escapeHtml(bg.feature.summary)}</p></div>` : ''}
     ${pick}`;
 }
@@ -207,14 +207,14 @@ function stepSkills() {
   const clsSkills = `<label>${escapeHtml(cls.archetype)}: pick ${cls.skillChoices.count} (${c.classSkills.length} chosen)</label>
     <div class="chips">${cls.skillChoices.from.map((id) => chip('classSkill', id, c.classSkills.includes(id), skillLabel(id), taken.has(id))).join('')}</div>`;
   const expertise = cls.expertiseAtLevel1 ? `<label>Expertise: pick 2 (doubles proficiency)</label><div class="chips">${[...c.classSkills, ...taken, 'thieves_tools'].filter((v, i, a) => a.indexOf(v) === i).map((id) => chip('expertise', id, c.expertise.includes(id), id === 'thieves_tools' ? "Thieves' tools" : skillLabel(id))).join('')}</div>` : '';
-  return `<p class="muted">Already proficient: ${[...granted].map(skillLabel).join(', ') || 'none'}</p>${racial}${clsSkills}${expertise}`;
+  return `<p class="muted">Already proficient: ${[...granted].map((id) => escapeHtml(skillLabel(id))).join(', ') || 'none'}</p>${racial}${clsSkills}${expertise}`;
 }
 
 function stepEquipment() {
   const cls = selClass(); const c = C();
   return `<p class="muted">Always included: ${escapeHtml(cls.equipment.fixed || '—')}</p>
     ${cls.equipment.choices.map((ch) => `<div class="card"><div class="muted">${escapeHtml(ch.label)}</div>
-      ${ch.options.map((op) => `<label class="radio"><input type="radio" name="eq-${ch.id}" data-eq="${ch.id}" value="${op.id}" ${c.equipment[ch.id] === op.id ? 'checked' : ''}/> ${escapeHtml(op.label)}</label>`).join('')}</div>`).join('')}`;
+      ${ch.options.map((op) => `<label class="radio"><input type="radio" name="eq-${escapeHtml(ch.id)}" data-eq="${escapeHtml(ch.id)}" value="${escapeHtml(op.id)}" ${c.equipment[ch.id] === op.id ? 'checked' : ''}/> ${escapeHtml(op.label)}</label>`).join('')}</div>`).join('')}`;
 }
 
 function stepSpells() {
@@ -223,7 +223,7 @@ function stepSpells() {
   return `<p class="muted">${escapeHtml(o.powersLabel || 'Spells')} use ${escapeHtml(abilityLabel(sc.ability))}. Level 1 slots: ${Object.entries(sc.slotsAtLevel1).map(([l, n]) => `${n}× L${l}`).join(', ') || 'none'}.</p>
     ${lim.cantrips ? `<label>Cantrips: ${c.cantrips.length}/${lim.cantrips}</label><div class="chips">${sc.cantrips.map((s) => chip('cantrip', s.id, c.cantrips.includes(s.id), s.name, !c.cantrips.includes(s.id) && c.cantrips.length >= lim.cantrips)).join('')}</div>` : ''}
     ${lim.spells ? `<label>Level 1 ${sc.style === 'known' ? 'known' : 'prepared'}: ${c.spells.length}/${lim.spells}</label><div class="chips">${sc.level1.filter((s) => !always.has(s.id)).map((s) => chip('spell', s.id, c.spells.includes(s.id), s.name, !c.spells.includes(s.id) && c.spells.length >= lim.spells)).join('')}</div>` : ''}
-    ${always.size ? `<p class="muted">Always prepared (${escapeHtml(cls.subclass.name)}): ${[...always].map((id) => sc.level1.find((s) => s.id === id)?.name || id).join(', ')}</p>` : ''}
+    ${always.size ? `<p class="muted">Always prepared (${escapeHtml(cls.subclass.name)}): ${[...always].map((id) => escapeHtml(sc.level1.find((s) => s.id === id)?.name || id)).join(', ')}</p>` : ''}
     <details><summary>What do these do?</summary><ul class="traits">${[...sc.cantrips, ...sc.level1].map((s) => `<li><strong>${escapeHtml(s.name)}</strong> — ${escapeHtml(s.summary)}</li>`).join('')}</ul></details>`;
 }
 
