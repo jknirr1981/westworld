@@ -182,8 +182,7 @@ export function getCharacterSheet(svc: GameService, actorId: string) {
 }
 
 function countingSessionRng(seed: number, already: number): { rng: Rng; consumed: () => number } {
-  const base = createSeededRng(seed);
-  for (let i = 0; i < already; i++) base();
+  const base = createSeededRng(seed, already);
   let used = 0;
   return {
     rng: () => {

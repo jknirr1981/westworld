@@ -51,7 +51,7 @@ export const SPELLS: SpellData[] = [
   s('chill_touch', 'Chill Touch', 0, 'Necromancy', 'sorcerer warlock wizard', 'Ranged spell attack; necrotic damage and the target cannot regain HP until your next turn.', { range: '120 ft', duration: '1 round', attack: 'ranged', damage: { dice: '1d8', type: 'necrotic', scales: true } }),
   s('dancing_lights', 'Dancing Lights', 0, 'Evocation', 'bard sorcerer wizard', 'Create up to four floating lights you can move.', { range: '120 ft', duration: '1 minute', concentration: true }),
   s('druidcraft', 'Druidcraft', 0, 'Transmutation', 'druid', 'Minor nature effects: predict weather, bloom a flower, light or snuff a small flame.', { range: '30 ft' }),
-  s('eldritch_blast', 'Eldritch Blast', 0, 'Evocation', 'warlock', 'Ranged spell attack beam of force; extra beams at 5th, 11th, and 17th level.', { range: '120 ft', attack: 'ranged', damage: { dice: '1d10', type: 'force' } }),
+  s('eldritch_blast', 'Eldritch Blast', 0, 'Evocation', 'warlock', 'Ranged spell attack beam of force; extra beams at 5th, 11th, and 17th level.', { range: '120 ft', attack: 'ranged', damage: { dice: '1d10', type: 'force', scales: true } }),
   s('fire_bolt', 'Fire Bolt', 0, 'Evocation', 'sorcerer wizard', 'Ranged spell attack; fire damage and ignites unattended flammable objects.', { range: '120 ft', attack: 'ranged', damage: { dice: '1d10', type: 'fire', scales: true } }),
   s('guidance', 'Guidance', 0, 'Divination', 'cleric druid', 'A willing creature adds 1d4 to one ability check.', { range: 'Touch', duration: '1 minute', concentration: true }),
   s('light', 'Light', 0, 'Evocation', 'bard cleric sorcerer wizard', 'An object sheds bright light in a 20 ft radius.', { range: 'Touch', duration: '1 hour' }),

@@ -22,6 +22,14 @@ function bodyObj(req: FastifyRequest): Record<string, unknown> {
 export const playRoutes: FastifyPluginAsync<{ play: PlayService; corsOrigin?: string }> = async (app, opts) => {
   const { play, corsOrigin } = opts;
 
+  app.addHook('preValidation', async (req) => {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+      if (req.body !== undefined && (req.body === null || typeof req.body !== 'object' || Array.isArray(req.body))) {
+        throw new GameError('VALIDATION_FAILED', 'Request body must be a JSON object');
+      }
+    }
+  });
+
   app.get('/play/templates', async () => {
     return {
       templates: play.games.listTemplates().map((t) => ({

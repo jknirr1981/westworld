@@ -163,6 +163,7 @@ export class PlayService {
     if (!name) throw new GameError('VALIDATION_FAILED', 'Display name is required');
     if (name.length > 60) throw new GameError('VALIDATION_FAILED', 'Display name is too long');
     const game = play.requireGameByCode(this.db(), inviteCode);
+    this.assertNotResolving(game.id, 'Joining the game');
     if (game.status === 'ended') {
       throw new GameError('INVALID_ACTION', 'This game has ended');
     }
@@ -463,6 +464,7 @@ export class PlayService {
 
   rollAbilityScores(gameId: string, token: string) {
     const { game, member } = this.requireMemberForGame(gameId, token);
+    this.assertNotResolving(game.id, 'Rolling ability scores');
     if (member.actorId) throw new GameError('INVALID_ACTION', 'You already have a character in this game');
     const set = this.games.rollAbilityScores({ worldId: game.worldId, gameId: game.id, memberId: member.id });
     const detail = set.sets.map((x) => `[${x.dice.join(',')}]→${x.total}`).join(' ');
@@ -514,6 +516,7 @@ export class PlayService {
 
   levelUpCharacter(gameId: string, token: string, actorId: string, input: unknown) {
     const { game, member } = this.requireSheetAccess(gameId, token, actorId, true);
+    this.assertNotResolving(game.id, 'Leveling up');
     const result = this.games.levelUpCharacter(game.sessionId, actorId, input, member.displayName);
     if (result.hp.method === 'roll') {
       play.insertRoll(this.db(), {
@@ -533,6 +536,7 @@ export class PlayService {
 
   sheetRoll(gameId: string, token: string, actorId: string, request: unknown) {
     const { game, member } = this.requireSheetAccess(gameId, token, actorId, true);
+    this.assertNotResolving(game.id, 'Rolling from the character sheet');
     const result = this.games.rollFromSheet(game.sessionId, actorId, request, member.displayName);
     this.recordRolls(game, [result.applied]);
     this.hub.broadcast(game.id, 'roll', { summary: result.applied.summary, payload: result.applied.payload, by: member.displayName });

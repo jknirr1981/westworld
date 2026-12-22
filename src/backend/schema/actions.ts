@@ -14,14 +14,14 @@ const actionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('damage'),
     actorId: z.string().min(1),
-    amount: z.number().nonnegative(),
+    amount: z.number().int().nonnegative(),
     damageType: z.string().optional(),
     source: z.string().optional(),
   }),
   z.object({
     type: z.literal('heal'),
     actorId: z.string().min(1),
-    amount: z.number().nonnegative(),
+    amount: z.number().int().nonnegative(),
     source: z.string().optional(),
   }),
   z.object({
@@ -53,20 +53,20 @@ const actionSchema = z.discriminatedUnion('type', [
     type: z.literal('spend_resource'),
     actorId: z.string().min(1),
     resourceId: z.string().min(1),
-    amount: z.number().positive(),
+    amount: z.number().int().positive(),
   }),
   z.object({
     type: z.literal('restore_resource'),
     actorId: z.string().min(1),
     resourceId: z.string().min(1),
-    amount: z.number().positive(),
+    amount: z.number().int().positive(),
   }),
   z.object({
     type: z.literal('set_resource'),
     actorId: z.string().min(1),
     resourceId: z.string().min(1),
-    current: z.number(),
-    max: z.number().optional(),
+    current: z.number().int(),
+    max: z.number().int().optional(),
   }),
   z.object({
     type: z.literal('apply_condition'),
@@ -90,13 +90,13 @@ const actionSchema = z.discriminatedUnion('type', [
       name: z.string().min(1),
       concept: z.string().optional(),
       description: z.string().optional(),
-      stats: z.record(z.string(), z.number()).optional(),
+      stats: z.record(z.string(), z.number().int()).optional(),
       resources: z
         .record(
           z.string(),
           z.object({
-            current: z.number(),
-            max: z.number().nullable().optional(),
+            current: z.number().int(),
+            max: z.number().int().nullable().optional(),
           }),
         )
         .optional(),
@@ -122,7 +122,7 @@ const actionSchema = z.discriminatedUnion('type', [
     type: z.literal('set_stat'),
     actorId: z.string().min(1),
     statId: z.string().min(1),
-    value: z.number(),
+    value: z.number().int(),
   }),
   z.object({ type: z.literal('kill'), actorId: z.string().min(1) }),
   z.object({ type: z.literal('stabilize'), actorId: z.string().min(1) }),

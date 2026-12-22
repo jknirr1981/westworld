@@ -1182,6 +1182,8 @@ function addModifier(notation: string, n: number): string {
 export function doubleDice(notation: string): string {
   const m = notation.match(/^(\d+)d(\d+)([+-]\d+)?$/);
   if (!m) return notation;
+  // Flat 1d1 represents constant 1 damage (e.g. non-Monk unarmed strike); SRD crits only double rolled dice.
+  if (m[2] === '1') return notation;
   return `${Number(m[1]) * 2}d${m[2]}${m[3] ?? ''}`;
 }
 

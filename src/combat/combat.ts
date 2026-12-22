@@ -16,6 +16,7 @@ import {
   getDamageModifier,
   hasCondition,
   isIncapacitated,
+  markDead,
   stabilize,
   type Creature,
   type WeaponAttack,
@@ -240,13 +241,17 @@ export function endEncounter(enc: Encounter): Encounter {
 function resolveAttackAdvantage(
   attacker: Creature,
   target: Creature,
+  weapon: WeaponAttack,
 ): AdvantageMode {
-  // Simplified SRD-inspired: prone target → melee advantage; invisible attacker → advantage;
-  // blinded attacker → disadvantage; restrained → disadvantage on attacks.
+  // SRD 5.1: prone target → melee advantage, ranged disadvantage; invisible attacker → advantage;
+  // blinded/poisoned/frightened/prone/restrained attacker → disadvantage.
   let adv = 0;
   let dis = 0;
   if (hasCondition(attacker, 'invisible')) adv++;
-  if (hasCondition(target, 'prone')) adv++; // melee assumed
+  if (hasCondition(target, 'prone')) {
+    if (weapon.ranged) dis++;
+    else adv++;
+  }
   if (hasCondition(target, 'paralyzed') || hasCondition(target, 'unconscious') || hasCondition(target, 'restrained') || hasCondition(target, 'stunned')) {
     adv++;
   }
@@ -283,7 +288,7 @@ export function attack(
   if (!weapon) throw new Error(`No weapon at index ${weaponIndex}`);
 
   const bonus = getAttackBonus(attacker, weapon);
-  const mode = resolveAttackAdvantage(attacker, target);
+  const mode = resolveAttackAdvantage(attacker, target, weapon);
   const attackRoll = rollD20(bonus, mode, rng);
 
   let hit =
@@ -296,7 +301,9 @@ export function attack(
   let next = enc;
   let damageRoll: DiceRollResult | undefined;
   let damageDealt = 0;
-  const critical = hit && attackRoll.isCriticalHit;
+  // SRD 5.1: any melee hit against an unconscious or paralyzed target is an automatic critical hit.
+  const autoCrit = !weapon.ranged && (hasCondition(target, 'unconscious') || hasCondition(target, 'paralyzed'));
+  const critical = hit && (attackRoll.isCriticalHit || autoCrit);
 
   if (hit) {
     const dmgMod = getDamageModifier(attacker, weapon);
@@ -321,8 +328,12 @@ export function attack(
     const wasAtZero = target.hitPoints.current === 0;
     let updatedTarget: Creature;
     if (wasAtZero) {
-      // Damage while dying: 1 failure, or 2 on critical
-      updatedTarget = applyDamageWhileDying(target, critical ? 2 : 1);
+      // SRD 5.1: massive damage at 0 HP (>= max HP) causes instant death; otherwise 1 failure (2 on crit).
+      if (damageDealt >= target.hitPoints.max) {
+        updatedTarget = markDead(target);
+      } else {
+        updatedTarget = applyDamageWhileDying(target, critical ? 2 : 1);
+      }
     } else {
       updatedTarget = applyDamage(target, damageDealt);
     }

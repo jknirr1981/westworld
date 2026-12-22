@@ -324,8 +324,18 @@ export function restoreSavePoint(
   }
   for (const actor of worldActors) {
     if (!keepActorIds.has(actor.id)) {
+      db.prepare('UPDATE ability_roll_sets SET used_by_actor_id = NULL WHERE used_by_actor_id = ?').run(actor.id);
       db.prepare('DELETE FROM actors WHERE id = ?').run(actor.id);
     }
+  }
+  // Remove roll sets created after the snapshot was captured and clear any remaining dangling references.
+  db.prepare('DELETE FROM ability_roll_sets WHERE world_id = ? AND created_at > ?').run(worldId, snapshot.capturedAt);
+  if (keepActorIds.size > 0) {
+    db.prepare(
+      `UPDATE ability_roll_sets SET used_by_actor_id = NULL WHERE world_id = ? AND used_by_actor_id IS NOT NULL AND used_by_actor_id NOT IN (${[...keepActorIds].map(() => '?').join(', ')})`,
+    ).run(worldId, ...keepActorIds);
+  } else {
+    db.prepare('UPDATE ability_roll_sets SET used_by_actor_id = NULL WHERE world_id = ?').run(worldId);
   }
 
   db.prepare(

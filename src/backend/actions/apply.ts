@@ -50,9 +50,8 @@ export interface ApplyContext {
 }
 
 function sessionRng(ctx: ApplyContext): Rng {
-  const rng = createSeededRng(ctx.session.seed);
   const total = ctx.session.rngCallCount + ctx.rngConsumed;
-  for (let i = 0; i < total; i++) rng();
+  const rng = createSeededRng(ctx.session.seed, total);
   const wrapped: Rng = () => {
     ctx.rngConsumed += 1;
     return rng();
@@ -887,6 +886,12 @@ export function applyOne(ctx: ApplyContext, action: ActionProposal): AppliedActi
     case 'attack': {
       const actor = requireActorInWorld(ctx, action.actorId);
       const target = requireActorInWorld(ctx, action.targetId);
+      if (actor.extras.isDead) {
+        throw new GameError('INVALID_ACTION', `${actor.name} is dead and cannot attack`);
+      }
+      if (target.extras.isDead) {
+        throw new GameError('INVALID_ACTION', `${target.name} is already dead`);
+      }
       const loaded = requireSheetFor(ctx, actor);
       const atk =
         loaded.sheet.attacks.find((a) => a.id === action.attackId || (action.attackId && a.name.toLowerCase() === action.attackId.toLowerCase())) ??
@@ -930,7 +935,12 @@ export function applyOne(ctx: ApplyContext, action: ActionProposal): AppliedActi
     }
     case 'roll_dice': {
       const rng = sessionRng(ctx);
-      const result = rollNotation(action.notation, rng);
+      let result;
+      try {
+        result = rollNotation(action.notation, rng);
+      } catch (err) {
+        throw new GameError('VALIDATION_FAILED', (err as Error).message || 'Invalid dice notation');
+      }
       const who = action.actorId
         ? requireActorInWorld(ctx, action.actorId).name
         : 'Someone';
@@ -956,6 +966,9 @@ export function fillStats(
   const stats: Record<string, number> = {};
   for (const def of template.stats) {
     const value = provided[def.id] ?? def.default;
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw new GameError('VALIDATION_FAILED', `Stat '${def.id}' must be a whole number`);
+    }
     if (value < def.min || value > def.max) {
       throw new GameError(
         'VALIDATION_FAILED',
@@ -1001,6 +1014,12 @@ export function seedResources(
     const given = provided?.[def.id];
     const max = def.hasMax ? (given?.max ?? def.defaultMax ?? def.default) : (given?.max ?? null);
     const current = given?.current ?? def.default;
+    if (typeof current !== 'number' || !Number.isInteger(current)) {
+      throw new GameError('VALIDATION_FAILED', `Resource '${def.id}' current value must be a whole number`);
+    }
+    if (max !== null && (typeof max !== 'number' || !Number.isInteger(max))) {
+      throw new GameError('VALIDATION_FAILED', `Resource '${def.id}' max value must be a whole number`);
+    }
     const clamped = clampResource(def, current, max);
     store.setResource(ctx.db, actorId, def.id, clamped.current, clamped.max);
   }

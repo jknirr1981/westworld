@@ -67,6 +67,13 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
     admin.addHook('preHandler', async (req) => {
       verifyAdminKey(req, adminApiKey);
     });
+    admin.addHook('preValidation', async (req) => {
+      if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+        if (req.body !== undefined && (req.body === null || typeof req.body !== 'object' || Array.isArray(req.body))) {
+          throw new GameError('VALIDATION_FAILED', 'Request body must be a JSON object');
+        }
+      }
+    });
 
   admin.post('/templates', async (req, reply) => {
     const template = service.createCustomTemplate(req.body as Parameters<GameService['createCustomTemplate']>[0]);
@@ -100,7 +107,7 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
   });
 
   admin.post('/players', async (req, reply) => {
-    const body = req.body as { displayName?: string };
+    const body = (req.body ?? {}) as { displayName?: string };
     const player = service.createPlayer(body.displayName ?? '');
     return reply.code(201).send({ player });
   });
@@ -110,12 +117,12 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
   });
 
   admin.post('/worlds/generate-prompt', async (req) => {
-    const body = req.body as { concept: string; templateId: string };
+    const body = (req.body ?? {}) as { concept: string; templateId: string };
     return { prompt: service.buildWorldGenPrompt(body.concept, body.templateId) };
   });
 
   admin.post('/worlds/generate', async (req, reply) => {
-    const body = req.body as {
+    const body = (req.body ?? {}) as {
       concept: string;
       templateId: string;
       createdBy?: string;
@@ -127,7 +134,7 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
   });
 
   admin.post('/worlds/from-generation', async (req, reply) => {
-    const body = req.body as {
+    const body = (req.body ?? {}) as {
       concept: string;
       templateId: string;
       generated: unknown;
@@ -140,7 +147,7 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
   });
 
   admin.post('/worlds', async (req, reply) => {
-    const body = req.body as {
+    const body = (req.body ?? {}) as {
       name: string;
       concept: string;
       templateId: string;
@@ -167,7 +174,7 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
 
   admin.post('/worlds/:id/sessions', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = req.body as { name?: string; seed?: number };
+    const body = (req.body ?? {}) as { name?: string; seed?: number };
     const session = service.createSession(id, body.name ?? 'Session', body.seed);
     return reply.code(201).send({ session });
   });
@@ -179,7 +186,7 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
 
   admin.post('/worlds/:id/characters', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = req.body as {
+    const body = (req.body ?? {}) as {
       name: string;
       concept?: string;
       description?: string;
@@ -198,7 +205,7 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
 
   admin.post('/worlds/:id/npcs', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = req.body as {
+    const body = (req.body ?? {}) as {
       name: string;
       concept?: string;
       description?: string;
@@ -216,7 +223,7 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
 
   admin.post('/worlds/:id/items', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = req.body as {
+    const body = (req.body ?? {}) as {
       name: string;
       description?: string;
       categoryId: string;
@@ -315,8 +322,12 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
     );
     if (options.corsOrigin) {
       void reply.header('access-control-allow-origin', options.corsOrigin);
-      void reply.header('access-control-allow-headers', 'content-type, if-match, x-player-token, x-admin-key');
+      void reply.header('access-control-allow-headers', 'content-type, if-match, x-player-token, x-admin-key, authorization');
       void reply.header('access-control-allow-methods', 'GET,POST,OPTIONS');
+      if (_req.method === 'OPTIONS') {
+        void reply.header('access-control-max-age', '86400');
+        return reply.code(204).send();
+      }
     }
   });
 

@@ -241,6 +241,14 @@ function syncLiveInputs() {
   if (charNameEl) state.char.name = charNameEl.value;
   const charBackstoryEl = $('#char-form textarea[name="backstory"]');
   if (charBackstoryEl) state.char.backstory = charBackstoryEl.value;
+  const charRoleEl = $('#char-form select[name="roleId"]');
+  if (charRoleEl) state.char.roleId = charRoleEl.value;
+  const charMethodEl = $('#char-form select[name="method"]');
+  if (charMethodEl) state.char.method = charMethodEl.value;
+  document.querySelectorAll('#char-form [data-stat]').forEach((inp) => {
+    const key = inp.getAttribute('data-stat');
+    if (key) state.char.stats[key] = inp.value === '' ? '' : Number(inp.value);
+  });
   const hostNameEl = $('#create-form input[name="hostName"]');
   if (hostNameEl) state.draft.hostName = hostNameEl.value;
   const conceptEl = $('#create-form textarea[name="concept"]');
@@ -716,7 +724,12 @@ function bind() {
     charForm.querySelector('input[name="name"]')?.addEventListener('input', (e) => { state.char.name = e.target.value; });
     charForm.querySelector('textarea[name="backstory"]')?.addEventListener('input', (e) => { state.char.backstory = e.target.value; });
     charForm.querySelectorAll('[data-stat]').forEach((inp) => {
-      inp.addEventListener('change', () => { state.char.stats[inp.getAttribute('data-stat')] = Number(inp.value); });
+      const syncStat = () => {
+        const key = inp.getAttribute('data-stat');
+        if (key) state.char.stats[key] = inp.value === '' ? '' : Number(inp.value);
+      };
+      inp.addEventListener('input', syncStat);
+      inp.addEventListener('change', syncStat);
     });
     charForm.querySelector('[name=roleId]')?.addEventListener('change', (e) => {
       state.char.roleId = e.target.value;

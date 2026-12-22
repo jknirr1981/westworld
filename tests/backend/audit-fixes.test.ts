@@ -348,3 +348,291 @@ describe('Security & audit regression tests', () => {
     expect(appJs).toContain("addEventListener('input'");
   });
 });
+
+import { createSeededRng } from '../../src/dice/rng.js';
+import { createCreature } from '../../src/creatures/creature.js';
+import { createEncounter, startEncounter, attack as combatAttack } from '../../src/combat/combat.js';
+import { doubleDice, spellDamageNotation } from '../../src/characters/builder.js';
+import { spellById } from '../../src/characters/data/spells.js';
+import * as charStore from '../../src/backend/db/character-store.js';
+
+describe('Pass-3 audit loopholes & P1/P2 regression tests', () => {
+  it('blocks joinGame, rollAbilityScores, sheetRoll, and levelUpCharacter with 409 while a turn is resolving', async () => {
+    const slow = makeSlowFlakyLlm({ delayMs: 80 });
+    const service = new GameService({ llm: slow.llm });
+    const play = new PlayService(service);
+    const app = await createApp({ service, play });
+
+    const created = await play.createGame({
+      templateId: 'fantasy',
+      concept: 'Clockwork tower',
+      hostName: 'Host',
+      seed: 19,
+    });
+    const guest = play.joinGame(created.inviteCode, 'Guest');
+    const hostChar = play.createSheetCharacter(created.game.id, created.token, {
+      name: 'Vex',
+      raceId: 'human',
+      classId: 'fighter',
+      backgroundId: 'acolyte',
+      abilityMethod: 'standard_array',
+      baseAbilities: { str: 15, dex: 13, con: 14, int: 8, wis: 10, cha: 12 },
+      classSkills: ['perception', 'survival'],
+      fightingStyle: 'defense',
+    });
+    await play.startGame(created.game.id, created.token);
+    // Give guest a character so host submitting doesn't auto-resolve immediately
+    const guest2 = play.joinGame(created.inviteCode, 'Scout');
+    play.createCharacter(created.game.id, guest2.token, {
+      name: 'Pip',
+      roleId: 'rogue',
+      method: 'standard_array',
+      stats: { strength: 8, dexterity: 15, constitution: 12, intelligence: 13, wisdom: 10, charisma: 14 },
+    });
+    await play.submitIntent(created.game.id, created.token, 'I raise my shield.');
+
+    const [resolveRes, joinRes, rollAbilRes, sheetRollRes, levelUpRes] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/play/games/${created.game.id}/resolve`,
+        headers: { 'x-player-token': created.token },
+        payload: {},
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/play/games/join',
+        payload: { inviteCode: created.inviteCode, displayName: 'Latecomer' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/play/games/${created.game.id}/ability-rolls`,
+        headers: { 'x-player-token': guest.token },
+        payload: {},
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/play/games/${created.game.id}/characters/${hostChar.character.id}/roll`,
+        headers: { 'x-player-token': created.token },
+        payload: { kind: 'initiative' },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/play/games/${created.game.id}/characters/${hostChar.character.id}/level-up`,
+        headers: { 'x-player-token': created.token },
+        payload: { hpMethod: 'average' },
+      }),
+    ]);
+
+    expect(resolveRes.statusCode).toBe(200);
+    expect(joinRes.statusCode).toBe(409);
+    expect(rollAbilRes.statusCode).toBe(409);
+    expect(sheetRollRes.statusCode).toBe(409);
+    expect(levelUpRes.statusCode).toBe(409);
+
+    await app.close();
+    service.close();
+  });
+
+  it('handles OPTIONS CORS preflights with 204 when CORS_ORIGIN is configured', async () => {
+    const service = new GameService({ llm: new MockLlmProvider() });
+    const app = await createApp({ service, corsOrigin: 'https://play.example.com' });
+
+    const preflight = await app.inject({
+      method: 'OPTIONS',
+      url: '/api/play/games',
+      headers: { origin: 'https://play.example.com' },
+    });
+    expect(preflight.statusCode).toBe(204);
+    expect(preflight.headers['access-control-allow-origin']).toBe('https://play.example.com');
+    expect(preflight.headers['access-control-allow-methods']).toContain('OPTIONS');
+    expect(preflight.headers['access-control-allow-headers']).toContain('x-player-token');
+    expect(preflight.headers['access-control-allow-headers']).toContain('x-admin-key');
+    expect(preflight.headers['access-control-max-age']).toBe('86400');
+
+    await app.close();
+    service.close();
+  });
+
+  it('returns 400 VALIDATION_FAILED (never 500) on null/array JSON bodies across admin and play routes', async () => {
+    const service = new GameService({ llm: new MockLlmProvider() });
+    const adminKey = 'admin-secret';
+    const app = await createApp({ service, adminApiKey: adminKey });
+
+    for (const rawBody of ['null', '[1,2,3]', '"hello"']) {
+      const adminRes = await app.inject({
+        method: 'POST',
+        url: '/api/players',
+        headers: { 'content-type': 'application/json', 'x-admin-key': adminKey },
+        payload: rawBody,
+      });
+      expect(adminRes.statusCode).toBe(400);
+
+      const playRes = await app.inject({
+        method: 'POST',
+        url: '/api/play/games',
+        headers: { 'content-type': 'application/json' },
+        payload: rawBody,
+      });
+      expect(playRes.statusCode).toBe(400);
+    }
+
+    await app.close();
+    service.close();
+  });
+
+  it('rejects unbounded roll_dice and fast-forwards seeded RNG in O(1)', () => {
+    const service = new GameService({ llm: new MockLlmProvider() });
+    const world = service.createWorld({ name: 'DiceTest', concept: 'Dice', templateId: 'fantasy', seed: 123 });
+
+    for (const bad of ['999999d20', '0d6', '1d0', '1d99999', '1d6+99999']) {
+      const res = service.proposeActions(world.session.id, {
+        expectedVersion: world.session.version,
+        actions: [{ type: 'roll_dice', notation: bad }],
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error.code).toBe('VALIDATION_FAILED');
+    }
+
+    // O(1) fast-forward matches sequential calls bit-for-bit
+    const seq = createSeededRng(12345);
+    for (let i = 0; i < 50_000; i++) seq();
+    const fast = createSeededRng(12345, 50_000);
+    for (let i = 0; i < 10; i++) {
+      expect(fast()).toBe(seq());
+    }
+
+    // Huge skip completes instantaneously
+    const t0 = performance.now();
+    const huge = createSeededRng(12345, 50_000_000);
+    expect(huge()).toBeGreaterThanOrEqual(0);
+    expect(performance.now() - t0).toBeLessThan(50);
+
+    service.close();
+  });
+
+  it('rejects float HP/resources/stats and dead-actor attacks in the action engine', () => {
+    const service = new GameService({ llm: new MockLlmProvider() });
+    const world = service.createWorld({ name: 'IntTest', concept: 'Int', templateId: 'fantasy', seed: 5 });
+    const pc = service.createActor({ worldId: world.world.id, kind: 'pc', name: 'Hero' });
+
+    const floatCases = [
+      { type: 'damage', actorId: pc.id, amount: 1.5 },
+      { type: 'heal', actorId: pc.id, amount: 0.5 },
+      { type: 'set_resource', actorId: pc.id, resourceId: 'hp', current: 5.5 },
+      { type: 'set_stat', actorId: pc.id, statId: 'strength', value: 12.5 },
+    ];
+    for (const action of floatCases) {
+      const res = service.proposeActions(world.session.id, {
+        expectedVersion: world.session.version,
+        actions: [action as never],
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error.code).toBe('VALIDATION_FAILED');
+    }
+
+    service.close();
+  });
+
+  it('cleans up orphaned ability_roll_sets when restoring an earlier save', async () => {
+    const service = new GameService({ llm: new MockLlmProvider() });
+    const play = new PlayService(service);
+
+    const created = await play.createGame({
+      templateId: 'fantasy',
+      concept: 'Time loop',
+      hostName: 'Host',
+      seed: 33,
+    });
+    const saveBefore = play.createSave(created.game.id, created.token, 'Empty lobby');
+
+    const rolled = play.rollAbilityScores(created.game.id, created.token);
+    const vals = rolled.rollSet.values;
+    const made = play.createSheetCharacter(created.game.id, created.token, {
+      name: 'Chrono',
+      raceId: 'human',
+      classId: 'fighter',
+      backgroundId: 'acolyte',
+      abilityMethod: 'roll',
+      rollSetId: rolled.rollSet.id,
+      baseAbilities: { str: vals[0]!, dex: vals[1]!, con: vals[2]!, int: vals[3]!, wis: vals[4]!, cha: vals[5]! },
+      classSkills: ['perception', 'survival'],
+      fightingStyle: 'defense',
+    });
+    expect(charStore.getRollSet(service.db, rolled.rollSet.id)?.usedByActorId).toBe(made.character.id);
+
+    play.restoreSave(created.game.id, created.token, saveBefore.save.id);
+
+    // Post-save roll set is removed and no orphaned used_by_actor_id references remain
+    const orphans = service.db
+      .prepare('SELECT COUNT(*) AS n FROM ability_roll_sets WHERE world_id = ? AND used_by_actor_id IS NOT NULL')
+      .get(created.game.worldId) as { n: number };
+    expect(orphans.n).toBe(0);
+    expect(charStore.getRollSet(service.db, rolled.rollSet.id)).toBeUndefined();
+
+    service.close();
+  });
+
+  it('applies SRD 5.1 fixes: Eldritch Blast scaling, flat 1d1 crit, prone ranged disadvantage, unconscious melee auto-crit & massive damage at 0 HP', () => {
+    // 1. Eldritch Blast scales at levels 5, 11, 17
+    const eb = spellById('eldritch_blast')!;
+    expect(spellDamageNotation(eb, 1, 3)).toBe('1d10');
+    expect(spellDamageNotation(eb, 5, 3)).toBe('2d10');
+    expect(spellDamageNotation(eb, 11, 3)).toBe('3d10');
+    expect(spellDamageNotation(eb, 17, 3)).toBe('4d10');
+
+    // 2. Unarmed 1d1 flat damage is not doubled on crit; real dice are
+    expect(doubleDice('1d1+3')).toBe('1d1+3');
+    expect(doubleDice('1d8+3')).toBe('2d8+3');
+
+    // 3. Ranged attack against prone target has disadvantage
+    const archer = createCreature({
+      id: 'archer',
+      name: 'Archer',
+      maxHp: 20,
+      weapons: [{ name: 'Longbow', ability: 'dexterity', proficient: true, damageDice: '1d8', damageType: 'piercing', ranged: true }],
+    });
+    const proneTarget = createCreature({ id: 'gob', name: 'Goblin', maxHp: 10, conditions: ['prone'] });
+    let enc = startEncounter(createEncounter('e1', [archer, proneTarget]), createSeededRng(1));
+    const rangedRes = combatAttack(enc, 'archer', 'gob', 0, createSeededRng(2));
+    expect(rangedRes.attackRoll.mode).toBe('disadvantage');
+
+    // 4. Melee hit against unconscious target at 0 HP is auto-crit, and massive damage (>= maxHp) kills instantly
+    const brute = createCreature({
+      id: 'brute',
+      name: 'Brute',
+      maxHp: 30,
+      abilities: { strength: 20, dexterity: 10, constitution: 14, intelligence: 8, wisdom: 10, charisma: 8 },
+      weapons: [{ name: 'Greataxe', ability: 'strength', proficient: true, damageDice: '1d12', damageType: 'slashing' }],
+    });
+    const dyingTarget = createCreature({
+      id: 'dying',
+      name: 'Dying',
+      maxHp: 6,
+      currentHp: 0,
+      armorClass: 5,
+      conditions: ['unconscious', 'incapacitated', 'prone'],
+    });
+    let enc2 = startEncounter(createEncounter('e2', [brute, dyingTarget]), createSeededRng(1));
+    // Fixed rng returning 0.5 -> d20 rolls 11 (hits AC 5, not nat 20) and d12 rolls 7 (+5 = 12 >= maxHp 6)
+    const fixedRng = () => 0.5;
+    const meleeRes = combatAttack(enc2, 'brute', 'dying', 0, fixedRng);
+    expect(meleeRes.hit).toBe(true);
+    expect(meleeRes.critical).toBe(true);
+    expect(meleeRes.encounter.creatures['dying']?.isDead).toBe(true);
+  });
+
+  it('keeps personal paths out of README.md and wires quick-create SSE + character sheet UI fixes', () => {
+    const readme = fs.readFileSync(path.resolve(process.cwd(), 'README.md'), 'utf8');
+    expect(readme).not.toMatch(/Tikit/i);
+
+    const appJs = fs.readFileSync(path.resolve(process.cwd(), 'public/app.js'), 'utf8');
+    expect(appJs).toContain("document.querySelectorAll('#char-form [data-stat]')");
+    expect(appJs).toContain("inp.addEventListener('input', syncStat)");
+
+    const charsJs = fs.readFileSync(path.resolve(process.cwd(), 'public/characters.js'), 'utf8');
+    expect(charsJs).not.toContain('toggleIn(lu.spells, el.value, 99)');
+    expect(charsJs).toContain('toggleIn(lu.spells, el.value, maxNewSpells)');
+    expect(charsJs).toContain('c.racialSkillChoices.includes(x)');
+    expect(charsJs).toContain('id="creator-problem"');
+  });
+});

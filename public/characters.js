@@ -247,8 +247,8 @@ function stepReview() {
     <p class="muted">${escapeHtml(s?.name || r?.name || '')} ${escapeHtml(cls.archetype)}${cls.archetype !== cls.name ? ' (' + escapeHtml(cls.name) + ')' : ''} · ${escapeHtml(bg?.name || '')}</p>
     <div class="abil-grid">${ABIL.map((a) => `<div class="abil"><div class="abil-name">${ABIL_SHORT[a]}</div><div class="big">${fin[a]}</div><div class="muted">${sgn(mod(fin[a]))}</div></div>`).join('')}</div>
     <p>Hit points at level 1: <strong>${hp}</strong> (d${cls.hitDie} max + CON)</p>
-    <p class="muted">Skills: ${[...grantedSkills(), ...c.racialSkillChoices, ...c.classSkills].map(skillLabel).join(', ')}</p>
-    ${c.cantrips.length || c.spells.length ? `<p class="muted">Powers: ${[...c.cantrips, ...c.spells].join(', ').replace(/_/g, ' ')}</p>` : ''}
+    <p class="muted">Skills: ${[...grantedSkills(), ...c.racialSkillChoices, ...c.classSkills].map((id) => escapeHtml(skillLabel(id))).join(', ')}</p>
+    ${c.cantrips.length || c.spells.length ? `<p class="muted">Powers: ${escapeHtml([...c.cantrips, ...c.spells].join(', ').replace(/_/g, ' '))}</p>` : ''}
   </div>
   <p class="muted small">Armor class, attacks and everything else are computed by the rules engine when you create the character.</p>`;
 }
@@ -303,6 +303,11 @@ function stepProblem(id) {
     if (c.classSkills.length !== cls.skillChoices.count) return `Pick ${cls.skillChoices.count} class skills.`;
     if (cls.expertiseAtLevel1 && c.expertise.length !== 2) return 'Pick 2 expertise choices.';
   }
+  if (id === 'spells') {
+    const lim = spellLimits();
+    if (c.cantrips.length > lim.cantrips) return `Pick at most ${lim.cantrips} cantrips.`;
+    if (c.spells.length > lim.spells) return `Pick at most ${lim.spells} level 1 spells.`;
+  }
   if (id === 'details' && !c.name.trim()) return 'Give your character a name.';
   return '';
 }
@@ -326,7 +331,7 @@ function viewCreator() {
       ${last
         ? `<button type="button" id="creator-create" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Creating…' : 'Create character'}</button>`
         : `<button type="button" id="creator-next" ${problem ? 'disabled' : ''}>Next</button>`}
-      ${problem && !last ? `<span class="muted">${escapeHtml(problem)}</span>` : ''}
+      ${!last ? `<span class="muted" id="creator-problem">${escapeHtml(problem)}</span>` : ''}
     </div>
     <p class="muted small license">${escapeHtml(c.options.license.attribution)}</p>
   </section>`;
@@ -345,6 +350,10 @@ function bindCreator() {
   const rerender = () => render();
   root.querySelectorAll('[data-race]').forEach((b) => b.addEventListener('click', () => {
     c.raceId = b.dataset.race; c.subraceId = ''; c.racialAbilityChoices = []; c.racialSkillChoices = []; c.racialCantrip = ''; c.draconicAncestry = '';
+    const raceSkills = selRace()?.skillProficiencies || [];
+    c.backgroundSkills = c.backgroundSkills.filter((s) => !raceSkills.includes(s));
+    c.classSkills = c.classSkills.filter((s) => !raceSkills.includes(s));
+    c.expertise = c.expertise.filter((x) => x === 'thieves_tools' || c.classSkills.includes(x) || c.racialSkillChoices.includes(x) || grantedSkills().has(x));
     rerender();
   }));
   root.querySelectorAll('[data-class]').forEach((b) => b.addEventListener('click', () => { c.classId = b.dataset.class; applyClassDefaults(); rerender(); }));
@@ -354,7 +363,11 @@ function bindCreator() {
     el.addEventListener(ev, () => {
       c[el.dataset.field] = el.value;
       if (el.tagName === 'SELECT') rerender();
-      else { const nb = $('#creator-next'); if (nb) nb.disabled = !!stepProblem(visibleSteps()[c.step].id); }
+      else {
+        const msg = stepProblem(visibleSteps()[c.step].id);
+        const nb = $('#creator-next'); if (nb) nb.disabled = !!msg;
+        const pb = $('#creator-problem'); if (pb) pb.textContent = msg;
+      }
     });
   });
   root.querySelectorAll('input[name=racialAbility]').forEach((el) => el.addEventListener('change', () => { toggleIn(c.racialAbilityChoices, el.value, selRace().abilityChoice.count); rerender(); }));
@@ -534,7 +547,7 @@ function viewLevelUp() {
     ${p.bonusSkills ? `<label>Bonus proficiencies: pick ${p.bonusSkills}</label><div class="chips">${s.skills.filter((k) => !profs.has(k.id)).map((k) => chip('lu-bonus', k.id, lu.bonusSkills.includes(k.id), k.label)).join('')}</div>` : ''}
     ${p.expertise ? `<label>Expertise: pick 2</label><div class="chips">${s.skills.filter((k) => k.proficient && !k.expertise).map((k) => chip('lu-exp', k.id, lu.expertise.includes(k.id), k.label)).join('')}</div>` : ''}
     ${p.newCantrips ? `<label>New cantrips: ${lu.cantrips.length}/${p.newCantrips}</label><div class="chips">${cantripChoices.map((x) => chip('lu-cantrip', x.id, lu.cantrips.includes(x.id), x.name)).join('')}</div>` : ''}
-    ${newSpellSlots && spellChoices.length ? `<label>New spells (up to level ${p.maxSpellLevel}): ${lu.spells.length}/${newSpellSlots}</label><div class="chips">${spellChoices.map((x) => chip('lu-spell', x.id, lu.spells.includes(x.id), `${x.name} (L${x.level})`)).join('')}</div>` : ''}
+    ${newSpellSlots && spellChoices.length ? `<label>New spells (up to level ${p.maxSpellLevel}): ${lu.spells.length}/${newSpellSlots}</label><div class="chips">${spellChoices.map((x) => chip('lu-spell', x.id, lu.spells.includes(x.id), `${x.name} (L${x.level})`, !lu.spells.includes(x.id) && lu.spells.length >= newSpellSlots)).join('')}</div>` : ''}
     ${state.error ? `<p class="error">${escapeHtml(state.error)}</p>` : ''}
     <div class="row"><button type="button" id="levelup-go" ${state.busy ? 'disabled' : ''}>Level up</button><button type="button" class="secondary" id="levelup-cancel">Cancel</button></div>
   </div></div>`;
@@ -584,7 +597,9 @@ function bindSheet() {
   document.querySelectorAll('input[name=lu-bonus]').forEach((el) => el.addEventListener('change', () => { toggleIn(lu.bonusSkills, el.value, p.bonusSkills); render(); }));
   document.querySelectorAll('input[name=lu-exp]').forEach((el) => el.addEventListener('change', () => { toggleIn(lu.expertise, el.value, 2); render(); }));
   document.querySelectorAll('input[name=lu-cantrip]').forEach((el) => el.addEventListener('change', () => { toggleIn(lu.cantrips, el.value, p.newCantrips); render(); }));
-  document.querySelectorAll('input[name=lu-spell]').forEach((el) => el.addEventListener('change', () => { toggleIn(lu.spells, el.value, 99); render(); }));
+  const countedClassSpells = (sv.data.spellcasting?.spells || []).filter((x) => x.source === 'class').length;
+  const maxNewSpells = Math.max(0, p.spellLimit - countedClassSpells);
+  document.querySelectorAll('input[name=lu-spell]').forEach((el) => el.addEventListener('change', () => { toggleIn(lu.spells, el.value, maxNewSpells); render(); }));
   $('#levelup-cancel')?.addEventListener('click', () => { sv.levelUp = null; state.error = ''; render(); });
   $('#levelup-go')?.addEventListener('click', async () => {
     const body = { hpMethod: lu.hpMethod };

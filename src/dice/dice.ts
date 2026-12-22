@@ -26,8 +26,14 @@ export interface D20RollResult {
   isCriticalMiss: boolean;
 }
 
+export const MAX_DICE_COUNT = 100;
+export const MAX_DICE_SIDES = 1000;
+export const MAX_DICE_MODIFIER = 10_000;
+
 function rollDie(sides: number, rng: Rng): number {
-  if (sides < 1) throw new Error(`Invalid die sides: ${sides}`);
+  if (!Number.isInteger(sides) || sides < 1 || sides > MAX_DICE_SIDES) {
+    throw new Error(`Invalid die sides: ${sides} (must be an integer 1–${MAX_DICE_SIDES})`);
+  }
   return Math.floor(rng() * sides) + 1;
 }
 
@@ -41,7 +47,15 @@ export function rollDice(
   modifier = 0,
   rng: Rng = createDefaultRng(),
 ): DiceRollResult {
-  if (count < 0) throw new Error(`Invalid die count: ${count}`);
+  if (!Number.isInteger(count) || count < 0 || count > MAX_DICE_COUNT) {
+    throw new Error(`Invalid die count: ${count} (must be an integer 0–${MAX_DICE_COUNT})`);
+  }
+  if (!Number.isInteger(sides) || sides < 1 || sides > MAX_DICE_SIDES) {
+    throw new Error(`Invalid die sides: ${sides} (must be an integer 1–${MAX_DICE_SIDES})`);
+  }
+  if (!Number.isInteger(modifier) || Math.abs(modifier) > MAX_DICE_MODIFIER) {
+    throw new Error(`Invalid dice modifier: ${modifier} (must be an integer within ±${MAX_DICE_MODIFIER})`);
+  }
   const rolls: DieRoll[] = [];
   let sum = 0;
   for (let i = 0; i < count; i++) {
@@ -103,11 +117,19 @@ export function parseDiceNotation(notation: string): {
 } {
   const m = notation.trim().match(/^(\d+)d(\d+)([+-]\d+)?$/i);
   if (!m) throw new Error(`Unsupported dice notation: ${notation}`);
-  return {
-    count: parseInt(m[1], 10),
-    sides: parseInt(m[2], 10),
-    modifier: m[3] ? parseInt(m[3], 10) : 0,
-  };
+  const count = parseInt(m[1], 10);
+  const sides = parseInt(m[2], 10);
+  const modifier = m[3] ? parseInt(m[3], 10) : 0;
+  if (count < 1 || count > MAX_DICE_COUNT) {
+    throw new Error(`Dice count ${count} out of range (1–${MAX_DICE_COUNT})`);
+  }
+  if (sides < 1 || sides > MAX_DICE_SIDES) {
+    throw new Error(`Die sides ${sides} out of range (1–${MAX_DICE_SIDES})`);
+  }
+  if (Math.abs(modifier) > MAX_DICE_MODIFIER) {
+    throw new Error(`Dice modifier ${modifier} out of range (±${MAX_DICE_MODIFIER})`);
+  }
+  return { count, sides, modifier };
 }
 
 export function rollNotation(

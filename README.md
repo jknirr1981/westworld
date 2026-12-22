@@ -150,14 +150,14 @@ The LLM drafts the world and narrates turns. It never writes HP or inventory its
 
 ## Play with your group
 
-You can run a 2–6 player test night for free on a Windows laptop (Jay’s machine is `Tikitaki`, folder `C:\Users\Tikit`). Friends join from a phone or laptop browser.
+You can run a 2–6 player test night for free on a Windows, macOS, or Linux laptop. Friends join from a phone or laptop browser.
 
 ### 1. Get the code running
 
 In Command Prompt or PowerShell, from the project folder (after you unzip or `git clone` `jknirr1981/westworld`):
 
 ```bat
-cd C:\Users\Tikit\westworld
+cd C:\path\to\westworld
 npm install
 copy .env.example .env
 ```
