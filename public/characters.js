@@ -143,7 +143,7 @@ function stepRace() {
   const subs = r && r.subraces.length > 1 ? `<label>Subrace<select data-field="subraceId"><option value="">Choose…</option>${r.subraces.map((x) => `<option value="${x.id}" ${x.id === c.subraceId ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('')}</select></label>` : '';
   const anc = r?.draconicAncestry ? `<label>Draconic ancestry<select data-field="draconicAncestry"><option value="">Choose…</option>${o.draconicAncestries.map((a) => `<option value="${a.id}" ${a.id === c.draconicAncestry ? 'selected' : ''}>${escapeHtml(a.name)} — ${escapeHtml(a.damageType)}</option>`).join('')}</select></label>` : '';
   const ac = r?.abilityChoice ? `<div><label>Pick ${r.abilityChoice.count} abilities for +${r.abilityChoice.amount}</label><div class="chips">${ABIL.map((a) => chip('racialAbility', a, c.racialAbilityChoices.includes(a), abilityLabel(a), r.abilityChoice.exclude.includes(a))).join('')}</div></div>` : '';
-  const cantrip = s?.cantripChoiceFromClass ? `<label>Bonus wizard cantrip<select data-field="racialCantrip"><option value="">Choose…</option>${o.wizardCantrips.map((x) => `<option value="${x.id}" ${x.id === c.racialCantrip ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('')}</select></label>` : '';
+  const cantrip = s?.cantripChoiceFromClass ? `<label>Bonus wizard cantrip<select data-field="racialCantrip"><option value="">Choose…</option>${o.wizardCantrips.map((x) => `<option value="${x.id}" ${x.id === c.racialCantrip ? 'selected' : ''} ${c.cantrips.includes(x.id) ? 'disabled' : ''}>${escapeHtml(x.name)}${c.cantrips.includes(x.id) ? ' (already a class cantrip)' : ''}</option>`).join('')}</select></label>` : '';
   const traits = [...(r?.traits || []), ...(s?.traits || [])].map((t) => `<li><strong>${escapeHtml(t.name)}.</strong> ${escapeHtml(t.summary)}</li>`).join('');
   return `<p class="muted">Origin sets your size, speed, and a few innate traits.</p>
     <div class="picks">${cards}</div>
@@ -221,7 +221,7 @@ function stepSpells() {
   const cls = selClass(); const sc = cls.spellcasting; const c = C(); const lim = spellLimits(); const o = opt();
   const always = new Set(sc.alwaysPrepared || []);
   return `<p class="muted">${escapeHtml(o.powersLabel || 'Spells')} use ${escapeHtml(abilityLabel(sc.ability))}. Level 1 slots: ${Object.entries(sc.slotsAtLevel1).map(([l, n]) => `${n}× L${l}`).join(', ') || 'none'}.</p>
-    ${lim.cantrips ? `<label>Cantrips: ${c.cantrips.length}/${lim.cantrips}</label><div class="chips">${sc.cantrips.map((s) => chip('cantrip', s.id, c.cantrips.includes(s.id), s.name, !c.cantrips.includes(s.id) && c.cantrips.length >= lim.cantrips)).join('')}</div>` : ''}
+    ${lim.cantrips ? `<label>Cantrips: ${c.cantrips.length}/${lim.cantrips}</label><div class="chips">${sc.cantrips.map((s) => chip('cantrip', s.id, c.cantrips.includes(s.id), s.id === c.racialCantrip ? `${s.name} (High Elf bonus)` : s.name, s.id === c.racialCantrip || (!c.cantrips.includes(s.id) && c.cantrips.length >= lim.cantrips))).join('')}</div>` : ''}
     ${lim.spells ? `<label>Level 1 ${sc.style === 'known' ? 'known' : 'prepared'}: ${c.spells.length}/${lim.spells}</label><div class="chips">${sc.level1.filter((s) => !always.has(s.id)).map((s) => chip('spell', s.id, c.spells.includes(s.id), s.name, !c.spells.includes(s.id) && c.spells.length >= lim.spells)).join('')}</div>` : ''}
     ${always.size ? `<p class="muted">Always prepared (${escapeHtml(cls.subclass.name)}): ${[...always].map((id) => escapeHtml(sc.level1.find((s) => s.id === id)?.name || id)).join(', ')}</p>` : ''}
     <details><summary>What do these do?</summary><ul class="traits">${[...sc.cantrips, ...sc.level1].map((s) => `<li><strong>${escapeHtml(s.name)}</strong> — ${escapeHtml(s.summary)}</li>`).join('')}</ul></details>`;
@@ -290,6 +290,7 @@ function stepProblem(id) {
     if (r.draconicAncestry && !c.draconicAncestry) return 'Pick a draconic ancestry.';
     if (r.abilityChoice && c.racialAbilityChoices.length !== r.abilityChoice.count) return `Pick ${r.abilityChoice.count} abilities.`;
     if (selSub()?.cantripChoiceFromClass && !c.racialCantrip) return 'Pick your bonus cantrip.';
+    if (selSub()?.cantripChoiceFromClass && c.racialCantrip && c.cantrips.includes(c.racialCantrip)) return 'Your High Elf bonus cantrip is already one of your class cantrips.';
   }
   if (id === 'class' && !cls) return 'Pick a class.';
   if (id === 'abilities') {
@@ -362,6 +363,8 @@ function bindCreator() {
     const ev = el.tagName === 'SELECT' ? 'change' : 'input';
     el.addEventListener(ev, () => {
       c[el.dataset.field] = el.value;
+      if (el.dataset.field === 'subraceId') { c.racialCantrip = ''; }
+      if (el.dataset.field === 'racialCantrip' && c.racialCantrip) c.cantrips = c.cantrips.filter((id) => id !== c.racialCantrip);
       if (el.tagName === 'SELECT') rerender();
       else {
         const msg = stepProblem(visibleSteps()[c.step].id);
@@ -525,6 +528,20 @@ function viewSheet() {
   </div>${sv.levelUp ? viewLevelUp() : ''}`;
 }
 
+function levelUpProblem() {
+  const s = state.sheet?.data; const lu = state.sheet?.levelUp;
+  if (!s || !lu || !s.levelUp) return '';
+  const p = s.levelUp;
+  if (p.asi) {
+    const total = Object.values(lu.asi).reduce((a, b) => a + b, 0);
+    if (total !== 2) return `Spend exactly 2 Ability Score Improvement points (${total}/2).`;
+  }
+  if (p.fightingStyle && !lu.fightingStyle) return 'Pick a fighting style.';
+  if (p.bonusSkills && lu.bonusSkills.length !== p.bonusSkills) return `Pick ${p.bonusSkills} bonus proficiencies (${lu.bonusSkills.length}/${p.bonusSkills}).`;
+  if (p.expertise && lu.expertise.length !== 2) return `Pick 2 skills for Expertise (${lu.expertise.length}/2).`;
+  return '';
+}
+
 function viewLevelUp() {
   const s = state.sheet.data; const p = s.levelUp; const lu = state.sheet.levelUp;
   const o = state.sheetOptions;
@@ -549,7 +566,8 @@ function viewLevelUp() {
     ${p.newCantrips ? `<label>New cantrips: ${lu.cantrips.length}/${p.newCantrips}</label><div class="chips">${cantripChoices.map((x) => chip('lu-cantrip', x.id, lu.cantrips.includes(x.id), x.name)).join('')}</div>` : ''}
     ${newSpellSlots && spellChoices.length ? `<label>New spells (up to level ${p.maxSpellLevel}): ${lu.spells.length}/${newSpellSlots}</label><div class="chips">${spellChoices.map((x) => chip('lu-spell', x.id, lu.spells.includes(x.id), `${x.name} (L${x.level})`, !lu.spells.includes(x.id) && lu.spells.length >= newSpellSlots)).join('')}</div>` : ''}
     ${state.error ? `<p class="error">${escapeHtml(state.error)}</p>` : ''}
-    <div class="row"><button type="button" id="levelup-go" ${state.busy ? 'disabled' : ''}>Level up</button><button type="button" class="secondary" id="levelup-cancel">Cancel</button></div>
+    ${levelUpProblem() ? `<p class="muted" id="levelup-problem">${escapeHtml(levelUpProblem())}</p>` : ''}
+    <div class="row"><button type="button" id="levelup-go" ${state.busy || levelUpProblem() ? 'disabled' : ''}>Level up</button><button type="button" class="secondary" id="levelup-cancel">Cancel</button></div>
   </div></div>`;
 }
 
@@ -557,7 +575,7 @@ function bindSheet() {
   const root = $('#sheet');
   if (!root) return;
   const sv = state.sheet;
-  $('#sheet-back')?.addEventListener('click', () => { state.sheet = null; state.error = ''; state.view = state.play.game.status === 'lobby' ? 'lobby' : 'game'; render(); });
+  $('#sheet-back')?.addEventListener('click', () => { if (state.sheet) state.sheet.levelUp = null; state.sheet = null; state.error = ''; state.view = state.play.game.status === 'lobby' ? 'lobby' : 'game'; render(); });
   $('#roll-toast')?.addEventListener('click', () => { sv.lastRoll = null; render(); });
   root.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { sv.mode = b.dataset.mode; render(); }));
   root.querySelectorAll('[data-roll]').forEach((b) => b.addEventListener('click', async () => {
@@ -602,6 +620,7 @@ function bindSheet() {
   document.querySelectorAll('input[name=lu-spell]').forEach((el) => el.addEventListener('change', () => { toggleIn(lu.spells, el.value, maxNewSpells); render(); }));
   $('#levelup-cancel')?.addEventListener('click', () => { sv.levelUp = null; state.error = ''; render(); });
   $('#levelup-go')?.addEventListener('click', async () => {
+    if (state.busy || levelUpProblem()) return; // ignore double-clicks and incomplete picks
     const body = { hpMethod: lu.hpMethod };
     if (p.asi) body.asi = lu.asi;
     if (p.fightingStyle) body.fightingStyle = lu.fightingStyle;

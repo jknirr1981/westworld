@@ -314,6 +314,18 @@ function addItemToActor(
         'Cannot place an item in a container the actor does not own',
       );
     }
+    const bagDef = store.requireItemDef(ctx.db, bag.itemDefId);
+    const isContainer =
+      Boolean(bagDef.properties.isContainer) ||
+      bagDef.categoryId === 'container' ||
+      store.listContainedItems(ctx.db, bag.id).length > 0;
+    if (!isContainer) {
+      throw new GameError(
+        'INVALID_CONTAINER',
+        `${bagDef.name} is not a container`,
+        { containerId: container },
+      );
+    }
   }
   const stackable = def.properties.unique ? false : def.properties.stackable !== false;
   if (stackable) {
@@ -441,6 +453,37 @@ function executeRollPlan(ctx: ApplyContext, actor: ActorRecord, plan: RollPlan, 
       heal: dice.heal ?? false,
     },
   };
+}
+
+/**
+ * Keep life-state flags/conditions consistent after an authoritative HP override.
+ * - HP set to 0 (from > 0): the actor falls unconscious (not stable), death saves reset.
+ * - HP set above 0 while unconscious/dead: treat as a GM/engine revive — clear
+ *   unconscious, dead, isDead, isStable and death saves so no "zombie" state remains.
+ */
+function syncHealthState(ctx: ApplyContext, actor: ActorRecord, before: number, after: number): void {
+  const fresh = store.requireActor(ctx.db, actor.id);
+  const has = (id: string) => ctx.template.conditions.some((c) => c.id === id);
+  if (after <= 0) {
+    if (fresh.extras.isDead) return;
+    if (has('unconscious') && !store.hasCondition(ctx.db, fresh.id, 'unconscious')) {
+      store.insertCondition(ctx.db, { actorId: fresh.id, conditionId: 'unconscious' });
+    }
+    if (before > 0) {
+      store.updateActor(ctx.db, fresh.id, {
+        extras: { ...fresh.extras, isStable: false, deathSaveSuccesses: 0, deathSaveFailures: 0 },
+      });
+    }
+    return;
+  }
+  const unconscious = has('unconscious') && store.hasCondition(ctx.db, fresh.id, 'unconscious');
+  if (fresh.extras.isDead || unconscious || (has('dead') && store.hasCondition(ctx.db, fresh.id, 'dead'))) {
+    if (has('unconscious')) store.deleteConditions(ctx.db, fresh.id, 'unconscious');
+    if (has('dead')) store.deleteConditions(ctx.db, fresh.id, 'dead');
+    store.updateActor(ctx.db, fresh.id, {
+      extras: { ...fresh.extras, isDead: false, isStable: false, deathSaveSuccesses: 0, deathSaveFailures: 0 },
+    });
+  }
 }
 
 export function applyOne(ctx: ApplyContext, action: ActionProposal): AppliedAction {
@@ -586,6 +629,10 @@ export function applyOne(ctx: ApplyContext, action: ActionProposal): AppliedActi
       const current = store.getResource(ctx.db, actor.id, action.resourceId);
       const max = action.max !== undefined ? action.max : (current?.max ?? def.defaultMax ?? null);
       setClampedResource(ctx, actor.id, action.resourceId, action.current, max);
+      if (action.resourceId === ctx.template.primaryHealthResource) {
+        const after = store.getResource(ctx.db, actor.id, action.resourceId)!;
+        syncHealthState(ctx, actor, current?.current ?? after.current, after.current);
+      }
       const summary = `${actor.name} ${def.name} set to ${action.current}`;
       return { type: action.type, summary };
     }

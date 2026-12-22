@@ -89,7 +89,11 @@ export class GameService {
   createCustomTemplate(partial: Omit<GenreTemplate, 'builtIn'>): GenreTemplate {
     const template = createCustomTemplate(partial);
     if (hasTemplate(template.id) && listTemplates().find((t) => t.id === template.id && t.builtIn)) {
-      throw new GameError('VALIDATION_FAILED', `Cannot overwrite built-in template '${template.id}'`);
+      throw new GameError('DUPLICATE_TEMPLATE', `Cannot overwrite built-in template '${template.id}'`, { templateId: template.id }, 409);
+    }
+    const existsInDb = store.listCustomTemplates(this.db).some((t) => t.id === template.id);
+    if (existsInDb || hasTemplate(template.id)) {
+      throw new GameError('DUPLICATE_TEMPLATE', `A custom template with id '${template.id}' already exists`, { templateId: template.id }, 409);
     }
     store.insertCustomTemplate(this.db, template);
     return registerTemplate(template);

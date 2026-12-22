@@ -123,7 +123,10 @@ export function applyDamage(c: Creature, amount: number): Creature {
   if (next.hitPoints.current === 0 && !next.isDead) {
     // Already at 0 and taking more damage while making death saves:
     // each damage = 1 failure; critical hit damage = 2 (handled by caller via failures).
+    // SRD: temporary HP absorbs damage first — if it absorbed ALL of the damage
+    // (remaining === 0) the creature took no damage and suffers no failure.
     if (!wasAboveZero) {
+      if (remaining <= 0) return next;
       return applyDamageWhileDying(next, 1);
     }
     next = {
@@ -184,7 +187,12 @@ export function applyHealing(c: Creature, amount: number): Creature {
 }
 
 export function setTemporaryHp(c: Creature, amount: number): Creature {
-  if (amount < 0) throw new Error('Temp HP must be >= 0');
+  if (!Number.isInteger(amount) || amount < 0) {
+    throw new Error(`Temp HP must be a non-negative whole number (got ${amount})`);
+  }
+  // SRD: a dead creature cannot gain temporary HP; temp HP never revives or
+  // stabilizes a creature at 0 HP (it does not change current HP or conditions).
+  if (c.isDead) return c;
   // SRD: temp HP don't stack; take the higher value
   return {
     ...c,

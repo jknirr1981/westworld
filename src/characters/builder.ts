@@ -521,6 +521,9 @@ export function buildCharacter(
   // Spells
   const abilities = finalAbilities(state);
   validateSpellPicks(cls, 1, abilities, state.cantrips, state.spells);
+  if (racialCantrip && state.cantrips.includes(racialCantrip)) {
+    fail(`'${spellById(racialCantrip)?.name ?? racialCantrip}' is already your High Elf bonus cantrip; pick a different class cantrip`);
+  }
 
   // Equipment
   const grants: GrantItem[] = itemsForRefs(cls.equipment.fixed, ctx.profile, 'fixed');

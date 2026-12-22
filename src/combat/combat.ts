@@ -16,7 +16,6 @@ import {
   getDamageModifier,
   hasCondition,
   isIncapacitated,
-  markDead,
   stabilize,
   type Creature,
   type WeaponAttack,
@@ -328,11 +327,19 @@ export function attack(
     const wasAtZero = target.hitPoints.current === 0;
     let updatedTarget: Creature;
     if (wasAtZero) {
-      // SRD 5.1: massive damage at 0 HP (>= max HP) causes instant death; otherwise 1 failure (2 on crit).
-      if (damageDealt >= target.hitPoints.max) {
-        updatedTarget = markDead(target);
-      } else {
-        updatedTarget = applyDamageWhileDying(target, critical ? 2 : 1);
+      // SRD 5.1: temp HP absorbs damage first. applyDamage handles absorption,
+      // massive damage (leftover >= max HP → instant death) and 1 death-save failure
+      // when damage gets through. A critical hit adds one extra failure.
+      const tempBefore = target.hitPoints.temporary;
+      const through = Math.max(0, damageDealt - tempBefore);
+      updatedTarget = applyDamage(target, damageDealt);
+      if (
+        critical &&
+        through > 0 &&
+        !updatedTarget.isDead &&
+        updatedTarget.hitPoints.current === 0
+      ) {
+        updatedTarget = applyDamageWhileDying(updatedTarget, 1);
       }
     } else {
       updatedTarget = applyDamage(target, damageDealt);
