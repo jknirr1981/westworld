@@ -1,0 +1,71 @@
+# Westworld — Docker Compose for a home Linux server (Pop!_OS / Ubuntu).
+#
+#   docker compose up -d --build                          # LAN play on port 3000
+#   docker compose --profile quick-tunnel up -d --build   # + free temporary public URL
+#   docker compose --profile named-tunnel up -d --build   # + permanent domain via Cloudflare Tunnel
+#
+# Works without a .env file (mock storyteller). Copy .env.example to .env to add a Gemini key.
+
+name: westworld
+
+services:
+  westworld:
+    build: .
+    image: westworld:local
+    restart: unless-stopped
+    init: true
+    # Bound on all interfaces so phones on your home Wi-Fi can reach http://<server-ip>:3000.
+    # Use "127.0.0.1:3000:3000" to restrict to the server itself (tunnels still work).
+    ports:
+      - "${HOST_BIND:-0.0.0.0}:${PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      DATABASE_PATH: /data/westworld.db
+      # LLM keys, ADMIN_API_KEY, CORS_ORIGIN, TRUST_PROXY etc. come from .env (optional).
+    volumes:
+      - westworld_data:/data
+      # Or keep the database in a folder you can see:
+      # - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+
+  # Instant free public URL (https://<random>.trycloudflare.com), no Cloudflare account needed.
+  # The URL changes every time the container restarts; find it with:
+  #   docker compose logs tunnel-quick
+  tunnel-quick:
+    image: cloudflare/cloudflared:latest
+    profiles: ["quick-tunnel"]
+    command: tunnel --no-autoupdate --url http://westworld:3000
+    depends_on:
+      westworld:
+        condition: service_healthy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  # Permanent hostname on your own domain. Create a tunnel in the Cloudflare Zero Trust
+  # dashboard, point its public hostname at http://westworld:3000, and put the token in .env
+  # as CLOUDFLARE_TUNNEL_TOKEN.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["named-tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      # Read from .env so "docker compose up" still works when no tunnel token is set.
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      westworld:
+        condition: service_healthy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  westworld_data:

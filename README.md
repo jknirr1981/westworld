@@ -145,6 +145,11 @@ Copy `.env.example` to `.env`. Nothing is required for a mock playtest.
 | `PORT` | HTTP port (default `3000`). |
 | `HOST` | Bind address (default `0.0.0.0`). |
 | `DATABASE_PATH` | SQLite file path (default `./data/westworld.db`). |
+| `NODE_ENV` | Set to `production` in Docker/Railway. |
+| `TRUST_PROXY` | Trust `X-Forwarded-*` from a reverse proxy. Default: `true` in production, otherwise `false`. |
+| `SSE_HEARTBEAT_MS` | Live-update keep-alive ping interval (default `25000`). |
+| `ADMIN_API_KEY` | Optional secret for the raw engine API. Unset means those routes return 401. |
+| `CORS_ORIGIN` | Optional allowed browser origin. Unset means same-origin only. |
 
 The LLM drafts the world and narrates turns. It never writes HP or inventory itself.
 
@@ -226,6 +231,55 @@ Leave that window open. cloudflared prints an `https://….trycloudflare.com` UR
 - **Leave table** returns you to the home screen without ending the game. Home and Join show a **Continue campaign** list of games this browser has joined, including each one's latest save.
 
 Token use and an estimated list-price cost are stored per game in the database (useful later for pricing tiers). On the Gemini free tier you are not billed for those tokens.
+
+## Hosting with Docker
+
+You do **not** need a static IP address or router port-forwarding. A Cloudflare Tunnel makes an outbound connection from your server to Cloudflare, and players connect through that.
+
+### Docker on a home Linux server (Pop!_OS / Ubuntu) + Cloudflare Tunnel
+
+1. Install Docker Engine and the Compose plugin ([Docker docs for Ubuntu](https://docs.docker.com/engine/install/ubuntu/); Pop!_OS uses the same steps).
+2. Get the code and start it:
+
+```bash
+git clone https://github.com/jknirr1981/westworld.git
+cd westworld
+cp .env.example .env      # optional: add GEMINI_API_KEY for real AI narration
+docker compose up -d --build
+```
+
+The game is then at `http://<server-ip>:3000` for anyone on your home Wi-Fi. The SQLite database lives in the named volume `westworld_data` (mounted at `/data`), so it survives rebuilds and restarts. Check health with `curl http://localhost:3000/api/health`.
+
+3. Share over the internet — pick one:
+
+**Quick tunnel** (free, no Cloudflare account; the URL changes on restart):
+
+```bash
+docker compose --profile quick-tunnel up -d --build
+docker compose logs tunnel-quick    # look for the https://….trycloudflare.com URL
+```
+
+**Named tunnel** (permanent address on your own domain): create a tunnel in the Cloudflare Zero Trust dashboard, add a public hostname that points to `http://westworld:3000`, put its token in `.env` as `CLOUDFLARE_TUNNEL_TOKEN=...`, then:
+
+```bash
+docker compose --profile named-tunnel up -d --build
+```
+
+Useful commands: `docker compose logs -f westworld`, `docker compose down` (keeps the volume), `docker compose pull && docker compose up -d --build` after `git pull`.
+
+The container runs as a non-root user with a read-only filesystem (only `/data` and `/tmp` are writable), and shuts down cleanly on `docker stop`.
+
+### Deploying to Railway (Free plan)
+
+1. In [Railway](https://railway.com), create a new project and choose **Deploy from GitHub repo** → `jknirr1981/westworld`. Railway reads `railway.toml` and builds the `Dockerfile`.
+2. Add a **Volume** to the service and set its mount path to `/data`.
+3. Under **Variables**, set:
+   - `DATABASE_PATH=/data/westworld.db`
+   - `GEMINI_API_KEY=<your free Google AI Studio key>` (and optionally `LLM_PROVIDER=gemini`)
+   - optionally `ADMIN_API_KEY=<a long random secret>`
+4. Under **Settings → Networking**, click **Generate Domain**. Open that URL to play.
+
+Railway injects `PORT` itself, and `/api/health` is used as the health check.
 
 ## Characters (SRD 5.1 character sheets)
 

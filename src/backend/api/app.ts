@@ -17,6 +17,10 @@ export interface AppOptions {
   adminApiKey?: string;
   /** Optional Access-Control-Allow-Origin value. Omitted (same-origin) by default. */
   corsOrigin?: string;
+  /** Trust X-Forwarded-* headers from a reverse proxy (Cloudflare Tunnel, Railway, Fly.io). */
+  trustProxy?: boolean;
+  /** SSE keep-alive comment interval in ms (default 25000). */
+  sseHeartbeatMs?: number;
 }
 
 function timingSafeEquals(a: string, b: string): boolean {
@@ -49,7 +53,20 @@ const api: FastifyPluginAsync<{ service: GameService; adminApiKey?: string }> = 
   const { service, adminApiKey } = opts;
 
   // --- Public read-only metadata routes ---
-  app.get('/health', async () => ({ ok: true, service: 'westworld-backend' }));
+  app.get('/health', async (_req, reply) => {
+    let dbOk = false;
+    try {
+      const row = service.db.prepare('SELECT 1 AS ok').get() as { ok: number } | undefined;
+      dbOk = row?.ok === 1;
+    } catch {
+      dbOk = false;
+    }
+    void reply.header('cache-control', 'no-store');
+    if (!dbOk) {
+      return reply.code(503).send({ ok: false, status: 'unhealthy', service: 'westworld-backend', db: 'unavailable' });
+    }
+    return { ok: true, status: 'ok', service: 'westworld-backend', db: 'ok', uptimeSeconds: Math.round(process.uptime()) };
+  });
 
   app.get('/templates', async () => ({ templates: service.listTemplates() }));
   app.get('/templates/:id', async (req) => {
@@ -310,6 +327,7 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({
     logger: options.logger ?? false,
     bodyLimit: 256 * 1024,
+    trustProxy: options.trustProxy ?? false,
   });
 
   app.addHook('onRequest', async (_req, reply) => {
@@ -350,7 +368,12 @@ export async function createApp(options: AppOptions): Promise<FastifyInstance> {
 
   const play = options.play ?? new PlayService(options.service);
   await app.register(api, { prefix: '/api', service: options.service, adminApiKey: options.adminApiKey });
-  await app.register(playRoutes, { prefix: '/api', play, corsOrigin: options.corsOrigin });
+  await app.register(playRoutes, {
+    prefix: '/api',
+    play,
+    corsOrigin: options.corsOrigin,
+    sseHeartbeatMs: options.sseHeartbeatMs,
+  });
 
   const publicDir = options.publicDir ?? path.resolve(process.cwd(), 'public');
   await app.register(fastifyStatic, {

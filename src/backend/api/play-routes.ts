@@ -3,6 +3,10 @@ import type { PlayService } from '../play/play-service.js';
 import type { CharacterCreateInput } from '../play/character-creation.js';
 import type { ContentRating } from '../types.js';
 import { GameError } from '../types.js';
+import { registerSseConnection } from '../play/sse-connections.js';
+
+/** Default SSE keep-alive interval (comment ping) — keeps Cloudflare/Railway proxies from idling out streams. */
+export const DEFAULT_SSE_HEARTBEAT_MS = 25_000;
 
 function tokenOf(req: FastifyRequest): string {
   const header = req.headers['x-player-token'];
@@ -19,8 +23,9 @@ function bodyObj(req: FastifyRequest): Record<string, unknown> {
   return req.body as Record<string, unknown>;
 }
 
-export const playRoutes: FastifyPluginAsync<{ play: PlayService; corsOrigin?: string }> = async (app, opts) => {
+export const playRoutes: FastifyPluginAsync<{ play: PlayService; corsOrigin?: string; sseHeartbeatMs?: number }> = async (app, opts) => {
   const { play, corsOrigin } = opts;
+  const heartbeatMs = opts.sseHeartbeatMs && opts.sseHeartbeatMs > 0 ? opts.sseHeartbeatMs : DEFAULT_SSE_HEARTBEAT_MS;
 
   app.addHook('preValidation', async (req) => {
     if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
@@ -164,18 +169,31 @@ export const playRoutes: FastifyPluginAsync<{ play: PlayService; corsOrigin?: st
         try { raw.end(); } catch { /* ignore */ }
       }
     });
-    const heartbeat = setInterval(() => {
-      try {
-        raw.write(`event: ping\ndata: ${Date.now()}\n\n`);
-      } catch {
-        clearInterval(heartbeat);
-        unsubscribe();
-      }
-    }, 15000);
-    raw.on('close', () => {
+    let unregister: () => void = () => {};
+    const cleanup = () => {
       clearInterval(heartbeat);
       unsubscribe();
+      unregister();
+    };
+    const heartbeat = setInterval(() => {
+      try {
+        // SSE comment line: ignored by EventSource clients, but keeps proxies alive.
+        raw.write(`: ping\n\n`);
+      } catch {
+        cleanup();
+      }
+    }, heartbeatMs);
+    heartbeat.unref?.();
+    unregister = registerSseConnection(() => {
+      cleanup();
+      try {
+        raw.end();
+      } catch {
+        // ignore
+      }
     });
+    raw.on('close', cleanup);
+    raw.on('error', cleanup);
   });
 
   app.post('/play/continue', async (req) => {

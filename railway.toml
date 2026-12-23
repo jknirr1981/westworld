@@ -1,0 +1,17 @@
+# Railway deploy config (works on the Railway Free plan).
+# After connecting the GitHub repo:
+#   1. Add a Volume mounted at /data (Free plan allows up to 0.5 GB).
+#   2. Set variables: DATABASE_PATH=/data/westworld.db and GEMINI_API_KEY=<your key>
+#      (optional: LLM_PROVIDER=gemini, ADMIN_API_KEY=<secret>).
+#   3. Railway sets PORT automatically; the server listens on 0.0.0.0.
+#   4. Generate a public domain under Settings -> Networking.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/api/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
